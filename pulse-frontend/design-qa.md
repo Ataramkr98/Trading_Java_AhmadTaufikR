@@ -8,7 +8,7 @@ Visual target: PULSE Execution cockpit direction 1 from PRD-Pulse.md
 
 final result: passed
 
-The written visual direction was used as the source of truth because no screenshot/Figma reference was supplied. The implementation was checked against the PRD tokens and the selected direction: dark navy default, Electric Sky accent, JetBrains Mono market numbers, row-based watchlist, and restrained card usage.
+The written visual direction was used as the source of truth because no screenshot/Figma reference was supplied. The implementation was checked against the PRD tokens and the selected direction: light canvas with a deep blue accent, JetBrains Mono market numbers, row-based watchlist, and restrained card usage. Dark mode was later removed at the owner's request; the palette was darkened so text and P&L deltas stay above 4.5:1 on white.
 
 ## Verified
 
