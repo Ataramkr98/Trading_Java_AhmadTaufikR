@@ -1,5 +1,6 @@
-import { candlesFor, courses as bundledCourses, equityCurve as bundledCurve, hydrateMarketData, primeQuoteFromSymbol, quotes, symbolCatalog } from "./mockData";
-import { deleteJson, getJson, mapTimeframe, postJson } from "./apiClient";
+import { candlesFor, courses as bundledCourses, equityCurve as bundledCurve, hydrateMarketData, primeQuoteFromSymbol, quotes, symbolCatalog, traders as bundledTraders } from "./mockData";
+import { deleteJson, getJson, mapTimeframe, portfolioDemo, postJson } from "./apiClient";
+import { calculateOrderPreview, orderDraftSchema } from "./logic";
 import { usePulseStore } from "./store";
 import type {
   Candle,
@@ -7,6 +8,7 @@ import type {
   Course,
   MarketRepository,
   OrderDraft,
+  OrderHistoryItem,
   OrderConfirmation,
   OrderPreview,
   PortfolioRepository,
@@ -21,6 +23,8 @@ import type {
 const wait = (ms: number) => new Promise((resolve) => window.setTimeout(resolve, ms));
 
 let hydration: Promise<void> | null = null;
+const demoOrders: OrderHistoryItem[] = [];
+const closedPositions: Position[] = [];
 
 /**
  * Pulls the canonical datasets from the PULSE backend once and hydrates the
@@ -28,6 +32,7 @@ let hydration: Promise<void> | null = null;
  * the bundled mock data when the backend is unreachable (offline prototype).
  */
 export function ensureBackendData(): Promise<void> {
+  if (portfolioDemo) return Promise.resolve();
   hydration ??= (async () => {
     try {
       const [symbolList, leaderboard, watchlists, courses, equityCurve, positions] = await Promise.all([
@@ -100,10 +105,32 @@ export const marketRepository: MarketRepository = {
 
 export const tradingRepository: TradingRepository = {
   async previewOrder(input) {
+    if (portfolioDemo) {
+      const draft = orderDraftSchema.parse(input);
+      const quote = quotes[draft.symbol];
+      if (!quote) throw new Error("Unknown symbol");
+      return calculateOrderPreview(draft, quote, 10172.84);
+    }
     await ensureBackendData();
     return postJson<OrderPreview>("/orders/preview", { ...input });
   },
   async placeOrder(input) {
+    if (portfolioDemo) {
+      const preview = await tradingRepository.previewOrder(input);
+      if (!preview.isValid) throw new Error(preview.error);
+      const quote = quotes[input.symbol];
+      const filledPrice = input.side === "BUY" ? quote.ask : quote.bid;
+      const id = crypto.randomUUID();
+      const timestamp = new Date().toISOString();
+      const filled = input.orderType === "MARKET";
+      const status = filled ? "FILLED" : "PENDING";
+      demoOrders.unshift({
+        id, symbol: input.symbol, side: input.side, orderType: input.orderType,
+        quantity: input.quantity, status, placedAt: timestamp,
+        filledQty: filled ? input.quantity : null, avgFillPrice: filled ? filledPrice : null,
+      });
+      return { id, symbol: input.symbol, side: input.side, quantity: input.quantity, filledPrice, timestamp, status };
+    }
     await ensureBackendData();
     const confirmation = await postJson<OrderConfirmation>("/orders", { ...input });
     try {
@@ -124,6 +151,22 @@ export const tradingRepository: TradingRepository = {
     }
   },
   async closePosition(id, quantity) {
+    if (portfolioDemo) {
+      const store = usePulseStore.getState();
+      const position = store.positions.find(item => item.id === id);
+      if (!position) throw new Error("Position is already closed");
+      const amount = quantity ?? position.quantity;
+      if (amount <= 0 || amount > position.quantity) throw new Error("Invalid close quantity");
+      closedPositions.unshift({ ...position, quantity: amount });
+      if (amount === position.quantity) {
+        store.removePosition(id);
+      } else {
+        store.setPositions(store.positions.map(item => item.id === id
+          ? { ...item, quantity: item.quantity - amount, margin: item.margin * (1 - amount / item.quantity) }
+          : item));
+      }
+      return;
+    }
     await postJson<void>(`/positions/${encodeURIComponent(id)}/close`, quantity ? { quantity } : undefined);
     try {
       await tradingRepository.getPositions();
@@ -132,6 +175,7 @@ export const tradingRepository: TradingRepository = {
     }
   },
   async getClosedPositions() {
+    if (portfolioDemo) return [...closedPositions];
     await ensureBackendData();
     try {
       return await getJson<Position[]>("/positions/closed");
@@ -140,6 +184,7 @@ export const tradingRepository: TradingRepository = {
     }
   },
   async getOrders() {
+    if (portfolioDemo) return [...demoOrders];
     await ensureBackendData();
     try {
       return await getJson<import("./types").OrderHistoryItem[]>("/orders");
@@ -148,6 +193,12 @@ export const tradingRepository: TradingRepository = {
     }
   },
   async cancelOrder(id: string) {
+    if (portfolioDemo) {
+      const order = demoOrders.find(item => item.id === id && item.status === "PENDING");
+      if (!order) throw new Error("No pending order found");
+      order.status = "CANCELLED";
+      return;
+    }
     await deleteJson<void>(`/orders/${encodeURIComponent(id)}`);
   },
 };
@@ -176,7 +227,7 @@ export const portfolioRepository: PortfolioRepository = {
     try {
       return await getJson<import("./types").PortfolioStats>("/portfolio/stats");
     } catch {
-      return { winRate: 68.4, profitFactor: 1.84, maxDrawdown: -6.2, avgWin: 42, avgLoss: 24, closedTrades: 0 };
+      return { winRate: 0, profitFactor: 0, maxDrawdown: 0, avgWin: 0, avgLoss: 0, closedTrades: 0 };
     }
   },
 };
@@ -193,18 +244,21 @@ export const academyRepository = {
     }
   },
   async completeLesson(courseId: string, lessonIndex: number) {
+    if (portfolioDemo) return { ok: true };
     return postJson<{ ok: boolean }>(`/academy/lessons/${encodeURIComponent(courseId)}/complete`, { lessonIndex });
   },
 };
 
 export const copyTradingRepository = {
   async getLeaderboard(sort: "roi" | "winRate" | "followers") {
+    if (portfolioDemo) return [...bundledTraders].sort((a, b) => b[sort] - a[sort]);
     await ensureBackendData();
     const traders = await getJson<Trader[]>(`/copy/leaderboard?sort=${sort}`);
     if (sort === "roi") hydrateMarketData({ traders });
     return traders;
   },
   async followTrader(traderId: string, settings: CopySettings) {
+    if (portfolioDemo) return;
     await postJson<void>("/copy/follow", {
       traderId,
       mode: settings.mode,
