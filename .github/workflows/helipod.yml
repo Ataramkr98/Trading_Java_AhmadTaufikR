@@ -1,0 +1,59 @@
+name: Helipod native API
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [helipod-live]
+    paths: ['pulse/**', '.github/workflows/helipod.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 40
+    defaults:
+      run:
+        working-directory: pulse
+    env:
+      SPRING_PROFILES_ACTIVE: helipod
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: graalvm/setup-graalvm@v1
+        with:
+          java-version: '25'
+          distribution: graalvm-community
+          cache: maven
+      - name: Build for Linux
+        run: |
+          mvn -B -ntp -DskipTests -Pnative native:compile
+          mkdir -p target/linux
+          file=$(find target -maxdepth 1 -type f -executable | head -1)
+          test -n "$file"
+          cp "$file" target/linux/api
+          sha256sum target/linux/api
+      - name: Test native startup
+        run: |
+          mkdir -p data
+          target/linux/api -Xmx72m > target/api.log 2>&1 &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true' EXIT
+          for count in {1..60}; do
+            kill -0 "$pid" || break
+            if curl -fsS "http://127.0.0.1:8080/api/v1/market/symbols" -o /dev/null 2>/dev/null; then
+              ps -p "$pid" -o rss,etime,comm
+              exit 0
+            fi
+            sleep 1
+          done
+          tail -100 target/api.log
+          exit 1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: trading-linux
+          path: pulse/target/linux/api
+          if-no-files-found: error
+          retention-days: 5
