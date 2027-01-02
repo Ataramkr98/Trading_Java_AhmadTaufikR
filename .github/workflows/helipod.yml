@@ -31,9 +31,8 @@ jobs:
         run: |
           mvn -B -ntp -DskipTests -Pnative native:compile
           mkdir -p target/linux
-          file=$(find target -maxdepth 1 -type f -executable | head -1)
-          test -n "$file"
-          cp "$file" target/linux/api
+          cp target/pulse target/linux/api
+          find target -maxdepth 1 -name '*.so' -exec cp {} target/linux/ \;
           sha256sum target/linux/api
       - name: Test native startup
         run: |
@@ -54,6 +53,6 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: trading-linux
-          path: pulse/target/linux/api
+          path: pulse/target/linux/
           if-no-files-found: error
           retention-days: 5
