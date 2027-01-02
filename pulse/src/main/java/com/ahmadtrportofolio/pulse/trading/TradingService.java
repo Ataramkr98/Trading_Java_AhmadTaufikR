@@ -73,8 +73,7 @@ public class TradingService {
     }
 
     public TradingAccount demoAccount() {
-        return accountRepository.findAll().stream().findFirst()
-                .orElseThrow(() -> new NotFoundException("Demo trading account not found"));
+        return portfolioService.demoAccount();
     }
 
     public BigDecimal availableMargin(TradingAccount account) {
@@ -215,6 +214,7 @@ public class TradingService {
     @Transactional
     public void closePosition(UUID positionId, BigDecimal quantity) {
         Position position = positionRepository.findById(positionId)
+                .filter(p -> p.getAccountId().equals(demoAccount().getId()))
                 .orElseThrow(() -> new NotFoundException("Position not found: " + positionId));
         if (!"OPEN".equals(position.getStatus())) {
             throw new OrderRejectedException("Position is already closed");
@@ -240,14 +240,14 @@ public class TradingService {
         portfolioService.recordTransaction(account, "TRADE", net,
                 "Close " + closeQty.stripTrailingZeros().toPlainString() + " lot " + position.getSymbol());
 
+        BigDecimal prior = position.getRealizedPnl() == null ? BigDecimal.ZERO : position.getRealizedPnl();
+        position.setRealizedPnl(prior.add(net));
         if (closeQty.compareTo(position.getQuantity()) == 0) {
             position.setQuantity(BigDecimal.ZERO);
-            position.setRealizedPnl(net);
             position.setStatus("CLOSED");
             position.setClosedAt(OffsetDateTime.now());
         } else {
             position.setQuantity(position.getQuantity().subtract(closeQty));
-            position.setRealizedPnl(position.getRealizedPnl().add(net));
         }
         positionRepository.save(position);
     }

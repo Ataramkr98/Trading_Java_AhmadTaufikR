@@ -43,13 +43,15 @@ public class DataSeeder implements ApplicationRunner {
     private final EquityCurvePointRepository equityCurvePointRepository;
 
     private static final UUID DEMO_USER = UUID.fromString("11111111-1111-1111-1111-111111111111");
-    private static final UUID DEMO_ACCOUNT = UUID.fromString("22222222-2222-2222-2222-222222222222");
+    private final UUID demoAccountId;
 
     public DataSeeder(SymbolRepository symbolRepository, OhlcvRepository ohlcvRepository,
                       TradingAccountRepository accountRepository, PositionRepository positionRepository,
                       TopTraderRepository traderRepository, CourseRepository courseRepository,
                       LessonCompletionRepository completionRepository, WatchlistRepository watchlistRepository,
-                      EquityCurvePointRepository equityCurvePointRepository) {
+                      EquityCurvePointRepository equityCurvePointRepository,
+                      @org.springframework.beans.factory.annotation.Value("${pulse.demo-account-id}") UUID demoAccountId) {
+        this.demoAccountId = demoAccountId;
         this.symbolRepository = symbolRepository;
         this.ohlcvRepository = ohlcvRepository;
         this.accountRepository = accountRepository;
@@ -143,7 +145,7 @@ public class DataSeeder implements ApplicationRunner {
 
     private void seedAccount() {
         TradingAccount account = new TradingAccount();
-        account.setId(DEMO_ACCOUNT);
+        account.setId(demoAccountId);
         account.setUserId(DEMO_USER);
         account.setAccountNumber("PULSE-2026-000001");
         account.setAccountType("STANDARD");
@@ -155,7 +157,7 @@ public class DataSeeder implements ApplicationRunner {
         accountRepository.save(account);
 
         Position position = new Position();
-        position.setAccountId(DEMO_ACCOUNT);
+        position.setAccountId(demoAccountId);
         position.setSymbol("XAUUSD");
         position.setSide("BUY");
         position.setQuantity(new BigDecimal("0.02"));

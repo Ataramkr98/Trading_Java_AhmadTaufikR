@@ -3,6 +3,7 @@ package com.ahmadtrportofolio.pulse.academy;
 import com.ahmadtrportofolio.pulse.common.NotFoundException;
 import java.util.List;
 import java.util.UUID;
+import java.util.stream.Collectors;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -25,9 +26,10 @@ public class AcademyService {
     @Transactional(readOnly = true)
     public List<CourseDto> courses() {
         UUID userId = portfolioService.demoAccount().getUserId();
+        var counts = completionRepository.findByUserId(userId).stream()
+                .collect(Collectors.groupingBy(c -> c.getCourse().getId(), Collectors.counting()));
         return courseRepository.findAll().stream().map(course -> {
-            long done = completionRepository.findByUserId(userId).stream()
-                    .filter(c -> c.getCourse().getId().equals(course.getId())).count();
+            long done = counts.getOrDefault(course.getId(), 0L);
             return new CourseDto(course.getId(), course.getTitle(), course.getLevel(),
                     course.getLessonsCount(), (int) done, course.getDuration());
         }).toList();

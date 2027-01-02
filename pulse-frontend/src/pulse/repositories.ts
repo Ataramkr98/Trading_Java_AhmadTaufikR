@@ -1,4 +1,4 @@
-import { candlesFor, courses as bundledCourses, equityCurve as bundledCurve, hydrateMarketData, primeQuoteFromSymbol, quotes, symbolCatalog, traders as bundledTraders } from "./mockData";
+import { candlesFor, courses as bundledCourses, hydrateMarketData, primeQuoteFromSymbol, quotes, symbolCatalog, traders as bundledTraders } from "./mockData";
 import { deleteJson, getJson, mapTimeframe, portfolioDemo, postJson } from "./apiClient";
 import { calculateOrderPreview, orderDraftSchema } from "./logic";
 import { usePulseStore } from "./store";
@@ -25,12 +25,21 @@ const wait = (ms: number) => new Promise((resolve) => window.setTimeout(resolve,
 let hydration: Promise<void> | null = null;
 const demoOrders: OrderHistoryItem[] = [];
 const closedPositions: Position[] = [];
+const demoCopies = new Map<string, CopySettings>();
 
-/**
- * Pulls the canonical datasets from the PULSE backend once and hydrates the
- * statically-imported mock datasets so the UI renders live data. Falls back to
- * the bundled mock data when the backend is unreachable (offline prototype).
- */
+function demoSummary(): PortfolioSummary {
+  const balance = 10000 + closedPositions.reduce((sum, p) => sum + p.unrealizedPnl, 0);
+  const positions = usePulseStore.getState().positions;
+  const dailyPnl = positions.reduce((sum, p) => sum + p.unrealizedPnl, 0);
+  const marginUsed = positions.reduce((sum, p) => sum + p.margin, 0);
+  const equity = balance + dailyPnl;
+  return {
+    balance, equity, dailyPnl, marginUsed, freeMargin: equity - marginUsed,
+    dailyPnlPct: balance ? dailyPnl * 100 / balance : 0,
+    marginLevel: marginUsed ? equity * 100 / marginUsed : 0,
+  };
+}
+
 export function ensureBackendData(): Promise<void> {
   if (portfolioDemo) return Promise.resolve();
   hydration ??= (async () => {
@@ -109,7 +118,7 @@ export const tradingRepository: TradingRepository = {
       const draft = orderDraftSchema.parse(input);
       const quote = quotes[draft.symbol];
       if (!quote) throw new Error("Unknown symbol");
-      return calculateOrderPreview(draft, quote, 10172.84);
+      return calculateOrderPreview(draft, quote, demoSummary().freeMargin);
     }
     await ensureBackendData();
     return postJson<OrderPreview>("/orders/preview", { ...input });
@@ -157,12 +166,15 @@ export const tradingRepository: TradingRepository = {
       if (!position) throw new Error("Position is already closed");
       const amount = quantity ?? position.quantity;
       if (amount <= 0 || amount > position.quantity) throw new Error("Invalid close quantity");
-      closedPositions.unshift({ ...position, quantity: amount });
+      const fraction = amount / position.quantity;
+      const net = Number((position.unrealizedPnl * fraction - amount * 2).toFixed(2));
+      closedPositions.unshift({ ...position, quantity: amount, unrealizedPnl: net });
       if (amount === position.quantity) {
         store.removePosition(id);
       } else {
         store.setPositions(store.positions.map(item => item.id === id
-          ? { ...item, quantity: item.quantity - amount, margin: item.margin * (1 - amount / item.quantity) }
+          ? { ...item, quantity: item.quantity - amount, margin: item.margin * (1 - fraction),
+              unrealizedPnl: item.unrealizedPnl * (1 - fraction) }
           : item));
       }
       return;
@@ -186,11 +198,7 @@ export const tradingRepository: TradingRepository = {
   async getOrders() {
     if (portfolioDemo) return [...demoOrders];
     await ensureBackendData();
-    try {
-      return await getJson<import("./types").OrderHistoryItem[]>("/orders");
-    } catch {
-      return [];
-    }
+    return getJson<OrderHistoryItem[]>("/orders");
   },
   async cancelOrder(id: string) {
     if (portfolioDemo) {
@@ -205,51 +213,75 @@ export const tradingRepository: TradingRepository = {
 
 export const portfolioRepository: PortfolioRepository = {
   async getSummary() {
+    if (portfolioDemo) return demoSummary();
     await ensureBackendData();
-    try {
-      return await getJson<PortfolioSummary>("/portfolio/summary");
-    } catch {
-      return { balance: 10248.6, equity: 10248.6, dailyPnl: 248.6, dailyPnlPct: 2.49, marginUsed: 47.36, freeMargin: 10201.24, marginLevel: 21641 };
-    }
+    return getJson<PortfolioSummary>("/portfolio/summary");
   },
   async getEquityCurve() {
+    if (portfolioDemo) return demoCurve();
     await ensureBackendData();
-    try {
-      const points = await getJson<number[]>("/portfolio/equity-curve");
-      hydrateMarketData({ equityCurve: points });
-      return points;
-    } catch {
-      return [...bundledCurve];
-    }
+    return getJson<number[]>("/portfolio/equity-curve");
   },
   async getStats() {
+    if (portfolioDemo) return demoStats();
     await ensureBackendData();
-    try {
-      return await getJson<import("./types").PortfolioStats>("/portfolio/stats");
-    } catch {
-      return { winRate: 0, profitFactor: 0, maxDrawdown: 0, avgWin: 0, avgLoss: 0, closedTrades: 0 };
-    }
+    return getJson<import("./types").PortfolioStats>("/portfolio/stats");
   },
 };
 
+function demoCurve() {
+  let balance = 10000;
+  const history = closedPositions.slice().reverse().map(position => balance += position.unrealizedPnl);
+  return [10000, ...history, demoSummary().equity];
+}
+
+function demoStats() {
+  const results = closedPositions.map(position => position.unrealizedPnl);
+  const wins = results.filter(net => net > 0);
+  const losses = results.filter(net => net < 0);
+  const gain = wins.reduce((sum, net) => sum + net, 0);
+  const loss = losses.reduce((sum, net) => sum - net, 0);
+  let peak = 0;
+  let maxDrawdown = 0;
+  for (const value of demoCurve()) {
+    peak = Math.max(peak, value);
+    maxDrawdown = Math.max(maxDrawdown, (peak - value) * 100 / peak);
+  }
+  return {
+    closedTrades: results.length, winRate: results.length ? wins.length * 100 / results.length : 0,
+    profitFactor: loss ? gain / loss : null, maxDrawdown,
+    avgWin: wins.length ? gain / wins.length : 0, avgLoss: losses.length ? loss / losses.length : 0,
+  };
+}
+
 export const academyRepository = {
   async getCourses() {
+    if (portfolioDemo) return [...bundledCourses];
     await ensureBackendData();
-    try {
-      const courses = await getJson<Course[]>("/academy/courses");
-      hydrateMarketData({ courses });
-      return courses;
-    } catch {
-      return [...bundledCourses];
-    }
+    return getJson<Course[]>("/academy/courses");
   },
   async completeLesson(courseId: string, lessonIndex: number) {
-    if (portfolioDemo) return { ok: true };
+    if (portfolioDemo) {
+      const index = bundledCourses.findIndex(item => item.id === courseId);
+      const course = bundledCourses[index];
+      if (!course || lessonIndex !== course.completed || lessonIndex >= course.lessons) throw new Error("Invalid lesson");
+      bundledCourses[index] = { ...course, completed: lessonIndex + 1 };
+      return { ok: true };
+    }
     return postJson<{ ok: boolean }>(`/academy/lessons/${encodeURIComponent(courseId)}/complete`, { lessonIndex });
   },
 };
 
 export const copyTradingRepository = {
+  async subscriptions() {
+    if (portfolioDemo) return [...demoCopies].map(([traderId, settings]) => ({ id: traderId, traderId, ...settings }));
+    const rows = await getJson<Array<CopySettings & { id: string; traderId: string; copyMode: CopySettings["mode"] }>>("/copy/my-copies");
+    return rows.map(row => ({ ...row, mode: row.copyMode }));
+  },
+  async unfollow(id: string) {
+    if (portfolioDemo) demoCopies.delete(id);
+    else await deleteJson<void>(`/copy/follow/${encodeURIComponent(id)}`);
+  },
   async getLeaderboard(sort: "roi" | "winRate" | "followers") {
     if (portfolioDemo) return [...bundledTraders].sort((a, b) => b[sort] - a[sort]);
     await ensureBackendData();
@@ -258,7 +290,10 @@ export const copyTradingRepository = {
     return traders;
   },
   async followTrader(traderId: string, settings: CopySettings) {
-    if (portfolioDemo) return;
+    if (portfolioDemo) {
+      demoCopies.set(traderId, { ...settings });
+      return;
+    }
     await postJson<void>("/copy/follow", {
       traderId,
       mode: settings.mode,

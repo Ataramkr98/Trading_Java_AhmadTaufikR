@@ -146,7 +146,7 @@ export interface TradingRepository {
 
 export interface PortfolioStats {
   winRate: number;
-  profitFactor: number;
+  profitFactor: number | null;
   maxDrawdown: number;
   avgWin: number;
   avgLoss: number;

@@ -90,9 +90,8 @@ function PersonalPanel() {
         <div><dt>Name</dt><dd>Raka Pratama</dd></div>
         <div><dt>Email</dt><dd>raka@pulse.id</dd></div>
         <div><dt>Trading account</dt><dd>PULSE-004821</dd></div>
-        <div><dt>Verification</dt><dd>Demo verified</dd></div>
       </dl>
-      <p className="utility-note">Profile details are read-only in the demo build. Editing is not wired to a backend identity service.</p>
+      <p className="utility-note">This sample profile is read-only.</p>
     </div>
   );
 }
@@ -103,16 +102,16 @@ function SecurityPanel() {
     <div className="utility-sheet">
       <dl className="utility-rows">
         <div><dt>Session</dt><dd>Demo, no password</dd></div>
-        <div><dt>Order confirmation</dt><dd>{prefs.deviceConfirmation ? "Device check on" : "Skipped"}</dd></div>
+        <div><dt>Order confirmation</dt><dd>{prefs.deviceConfirmation ? "On" : "Skipped"}</dd></div>
         <div><dt>Live trading</dt><dd>Not available</dd></div>
       </dl>
       <ToggleRow
-        label="Confirm orders with device check"
+        label="Confirm demo orders"
         hint="Shows the confirmation step before an order is placed."
         checked={prefs.deviceConfirmation}
         onChange={(next) => updatePreferences({ deviceConfirmation: next })}
       />
-      <p className="utility-note">The device check is simulated on-device. No biometric data leaves the browser.</p>
+      <p className="utility-note">This demo does not use device authentication.</p>
     </div>
   );
 }
@@ -129,7 +128,7 @@ function PreferencesPanel() {
       />
       <ToggleRow
         label="Hide balances"
-        hint="Masks the account value on the home screen."
+        hint="Masks account values on Home, Portfolio and order tickets."
         checked={prefs.hideBalances}
         onChange={(next) => updatePreferences({ hideBalances: next })}
       />

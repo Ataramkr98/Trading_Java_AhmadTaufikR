@@ -1,13 +1,12 @@
 import { create } from "zustand";
-import { defaultWatchlist, initialPositions } from "./mockData";
-import { deleteJson, postJson } from "./apiClient";
+import { defaultWatchlist, initialPositions, quotes } from "./mockData";
+import { deleteJson, portfolioDemo, postJson } from "./apiClient";
 import type { AppTab, OrderConfirmation, OrderSide, Position } from "./types";
 
 interface PulseState {
   activeTab: AppTab;
   watchlist: string[];
   positions: Position[];
-  followedTraderIds: string[];
   setActiveTab: (tab: AppTab) => void;
   setWatchlist: (symbols: string[]) => void;
   setPositions: (positions: Position[]) => void;
@@ -15,14 +14,12 @@ interface PulseState {
   addToWatchlist: (symbol: string) => void;
   removeFromWatchlist: (symbol: string) => void;
   addFilledPosition: (confirmation: OrderConfirmation) => void;
-  followTrader: (traderId: string) => void;
 }
 
 export const usePulseStore = create<PulseState>((set) => ({
   activeTab: "home",
   watchlist: defaultWatchlist,
-  positions: initialPositions,
-  followedTraderIds: [],
+  positions: portfolioDemo ? initialPositions : [],
   setActiveTab: (activeTab) => set({ activeTab }),
   setWatchlist: (watchlist) => set({ watchlist }),
   setPositions: (positions) => set({ positions }),
@@ -39,6 +36,16 @@ export const usePulseStore = create<PulseState>((set) => ({
       void deleteJson(`/watchlists/items/${encodeURIComponent(symbol)}`).catch(() => undefined);
       return { watchlist: state.watchlist.filter((item) => item !== symbol) };
     }),
-  addFilledPosition: (confirmation) => set((state) => ({ positions: [{ id: confirmation.id, symbol: confirmation.symbol, side: confirmation.side as OrderSide, quantity: confirmation.quantity, openPrice: confirmation.filledPrice, currentPrice: confirmation.filledPrice, unrealizedPnl: 0, margin: confirmation.filledPrice * confirmation.quantity * 100000 * 0.01, openedAt: "Just now" }, ...state.positions] })),
-  followTrader: (traderId) => set((state) => ({ followedTraderIds: state.followedTraderIds.includes(traderId) ? state.followedTraderIds : [...state.followedTraderIds, traderId] })),
+  addFilledPosition: (confirmation) => set((state) => {
+    const { id, symbol, quantity, filledPrice, timestamp } = confirmation;
+    const quote = quotes[symbol];
+    const units = quote.contractSize * quantity;
+    const pnl = (quote.last - filledPrice) * units * (confirmation.side === "BUY" ? 1 : -1);
+    const position = {
+      id, symbol, side: confirmation.side as OrderSide, quantity, openPrice: filledPrice,
+      currentPrice: quote.last, unrealizedPnl: Number(pnl.toFixed(2)),
+      margin: Number((filledPrice * units * 0.01).toFixed(2)), openedAt: timestamp,
+    };
+    return { positions: [position, ...state.positions] };
+  }),
 }));

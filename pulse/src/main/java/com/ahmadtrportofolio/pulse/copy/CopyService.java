@@ -126,7 +126,9 @@ public class CopyService {
     @Transactional
     public void unfollow(UUID subscriptionId) {
         CopySubscription sub = subscriptionRepository.findById(subscriptionId)
+                .filter(s -> s.getFollowerId().equals(demoUserId()))
                 .orElseThrow(() -> new NotFoundException("Copy subscription not found: " + subscriptionId));
+        if (!sub.isActive()) return;
         sub.setActive(false);
         sub.setStoppedAt(OffsetDateTime.now());
         subscriptionRepository.save(sub);

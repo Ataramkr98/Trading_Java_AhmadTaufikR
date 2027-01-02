@@ -33,8 +33,12 @@ export async function postJson<T>(path: string, body?: unknown): Promise<T> {
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   if (!response.ok) throw new ApiError(await parseError(response), response.status);
-  if (response.status === 204 || response.headers.get("content-length") === "0") return undefined as T;
-  return (await response.json()) as T;
+  return readOptionalBody<T>(response);
+}
+
+async function readOptionalBody<T>(response: Response): Promise<T> {
+  const content = await response.text();
+  return content.trim() ? JSON.parse(content) as T : undefined as T;
 }
 
 export async function deleteJson<T>(path: string, body?: unknown): Promise<T> {
@@ -45,8 +49,7 @@ export async function deleteJson<T>(path: string, body?: unknown): Promise<T> {
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   if (!response.ok) throw new ApiError(await parseError(response), response.status);
-  if (response.status === 204 || response.headers.get("content-length") === "0") return undefined as T;
-  return (await response.json()) as T;
+  return readOptionalBody<T>(response);
 }
 
 /** Map UI timeframes (1m..1M) onto backend timeframes (1m, 15m, 1D). */

@@ -1,22 +1,21 @@
-# PULSE — The market's heartbeat, in your pocket
+# PULSE trading simulator
 
 A mobile-first multi-asset trading demo: modern phone prototype (React + Vite)
 backed by a Spring Boot trading API with real order, portfolio, copy-trading,
 watchlist, and academy flows. Built as a portfolio showcase from `PRD-Pulse.md`
 (MIFX gap analysis for the Indonesian market).
 
-## Problem solved
+## Demo
 
-Legacy broker apps (MIFX/MT4-style) feel dated, hide fees in spread/commission,
-lock premium tools behind large deposits, and offer no social copy-trading.
-PULSE closes those gaps:
+The hosted build uses `VITE_PORTFOLIO_DEMO=true`. Quotes, trades and trader
+profiles are simulated. Reloading the page resets the local session.
 
-- Onboarding in minutes with an instant **$10,000 virtual demo account**
+- **$10,000 virtual account** to practice placing orders
 - Transparent **$2/lot flat fee** previewed before every order
-- **Pulse Copy** leaderboard with verified track records and max-loss guards
+- **Pulse Copy** sample trader profiles with configurable allocations
 - Market discovery (symbols, quotes, OHLCV candles, movers, calendar stub)
 - Portfolio equity curve, open/closed positions, and performance stats
-- Academy courses with persisted lesson progress
+- Academy lesson progress saved for the session or persisted by the API when connected
 
 ## Features
 
@@ -40,7 +39,7 @@ Errors use RFC7807 `ProblemDetail` with a usable `detail` message
 | Frontend | React 19, Vite 8, TypeScript strict, TanStack Query v5, Zustand, React Hook Form + Zod, Radix icons, Inter + JetBrains Mono |
 | Backend | Java 21, Spring Boot 4.1.1, Spring Data JPA + Validation, Flyway, PostgreSQL 16 (H2 mem for tests) |
 | Mobile runtime | Calibrated iPhone / Pixel 10 `PhoneFrame` prototype harness (protected files, integrity-checked) |
-| Tests | Vitest (frontend `8` tests), JUnit 5 + MockMvc-style unit tests (backend `5` tests) |
+| Tests | Vitest, Playwright, Node test runner, JUnit 5 |
 
 ## Architecture
 
@@ -138,8 +137,15 @@ assets) must stay intact — `npm run check:runtime` enforces 28 files.
 ## Testing
 
 ```powershell
-# frontend (8 tests)
-cd pulse-frontend; npm run test; npm run check:runtime; npm run build
-# backend (5 tests, H2)
-cd pulse; .\mvnw.cmd test '-Dspring.profiles.active=h2'
+# From the repository root
+Push-Location pulse-frontend
+npm run test
+npm run check:runtime
+npm run build
+npm run test:sites
+npm run test:runtime
+Pop-Location
+Push-Location pulse
+.\mvnw.cmd test '-Dspring.profiles.active=h2'
+Pop-Location
 ```

@@ -8,6 +8,8 @@ import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.OffsetDateTime;
 import java.util.List;
+import java.util.UUID;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -22,6 +24,7 @@ public class PortfolioService {
                                     BigDecimal avgWin, BigDecimal avgLoss, long closedTrades) {}
 
     private final TradingAccountRepository accountRepository;
+    private final UUID demoAccountId;
     private final com.ahmadtrportofolio.pulse.trading.PositionRepository positionRepository;
     private final com.ahmadtrportofolio.pulse.market.SymbolRepository symbolRepository;
     private final EquityCurvePointRepository equityCurvePointRepository;
@@ -31,7 +34,9 @@ public class PortfolioService {
                             com.ahmadtrportofolio.pulse.trading.PositionRepository positionRepository,
                             com.ahmadtrportofolio.pulse.market.SymbolRepository symbolRepository,
                             EquityCurvePointRepository equityCurvePointRepository,
-                            TransactionRepository transactionRepository) {
+                            TransactionRepository transactionRepository,
+                            @Value("${pulse.demo-account-id}") UUID demoAccountId) {
+        this.demoAccountId = demoAccountId;
         this.accountRepository = accountRepository;
         this.positionRepository = positionRepository;
         this.symbolRepository = symbolRepository;
@@ -41,7 +46,7 @@ public class PortfolioService {
 
     @Transactional
     public TradingAccount demoAccount() {
-        return accountRepository.findAll().stream().findFirst()
+        return accountRepository.findById(demoAccountId)
                 .orElseThrow(() -> new com.ahmadtrportofolio.pulse.common.NotFoundException("Demo trading account not found"));
     }
 
@@ -124,13 +129,26 @@ public class PortfolioService {
         BigDecimal grossLoss = closed.stream().map(p -> p.getRealizedPnl() == null ? BigDecimal.ZERO : p.getRealizedPnl())
                 .filter(v -> v.compareTo(BigDecimal.ZERO) < 0).map(BigDecimal::abs).reduce(BigDecimal.ZERO, BigDecimal::add);
         BigDecimal winRate = BigDecimal.valueOf(wins * 100.0 / closed.size()).setScale(1, RoundingMode.HALF_UP);
-        BigDecimal profitFactor = grossLoss.signum() == 0 ? grossWin
+        BigDecimal profitFactor = grossLoss.signum() == 0 ? null
                 : grossWin.divide(grossLoss, 2, RoundingMode.HALF_UP);
         BigDecimal avgWin = wins == 0 ? BigDecimal.ZERO
                 : grossWin.divide(BigDecimal.valueOf(wins), 2, RoundingMode.HALF_UP);
-        long losses = closed.size() - wins;
+        long losses = closed.stream().filter(p -> p.getRealizedPnl() != null && p.getRealizedPnl().signum() < 0).count();
         BigDecimal avgLoss = losses == 0 ? BigDecimal.ZERO
                 : grossLoss.divide(BigDecimal.valueOf(losses), 2, RoundingMode.HALF_UP);
-        return new PortfolioStatsDto(winRate, profitFactor, BigDecimal.ZERO, avgWin, avgLoss, closed.size());
+        return new PortfolioStatsDto(winRate, profitFactor, maxDrawdown(equityCurve()), avgWin, avgLoss, closed.size());
+    }
+
+    static BigDecimal maxDrawdown(List<BigDecimal> curve) {
+        BigDecimal peak = BigDecimal.ZERO;
+        BigDecimal largest = BigDecimal.ZERO;
+        for (BigDecimal value : curve) {
+            peak = peak.max(value);
+            if (peak.signum() > 0) {
+                BigDecimal drop = peak.subtract(value).movePointRight(2).divide(peak, 2, RoundingMode.HALF_UP);
+                largest = largest.max(drop);
+            }
+        }
+        return largest;
     }
 }

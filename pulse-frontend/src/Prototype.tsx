@@ -34,7 +34,8 @@ import {
 import { useForm } from "react-hook-form";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { BottomSheet, KeyboardInput, MobileScroll, useKeyboard } from "./mobile";
-import { courses, equityCurve, quotes, symbolCatalog, traders } from "./pulse/mockData";
+import { quotes, symbolCatalog } from "./pulse/mockData";
+import { portfolioDemo } from "./pulse/apiClient";
 import { calculateOrderPreview, formatMoney, formatPrice, formatSignedMoney, formatSignedPercent, orderDraftSchema, sortWatchlist, validateCopySettings } from "./pulse/logic";
 import { academyRepository, copyTradingRepository, marketRepository, portfolioRepository, tradingRepository } from "./pulse/repositories";
 import { usePulseStore } from "./pulse/store";
@@ -44,6 +45,12 @@ import { UtilitySheet, type UtilitySheetKind } from "./pulse/UtilitySheet";
 import type { AppTab, CopySettings, OrderConfirmation, OrderDraft, OrderSide, OrderType, Quote, Trader } from "./pulse/types";
 
 const queryClient = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity, retry: false } } });
+
+function refreshPortfolio() {
+  for (const key of ["portfolio-summary", "equity-curve", "portfolio-stats", "orders"]) {
+    void queryClient.invalidateQueries({ queryKey: [key] });
+  }
+}
 
 export default function Prototype() {
   return <QueryClientProvider client={queryClient}><PulseApp /></QueryClientProvider>;
@@ -71,7 +78,15 @@ function PulseApp() {
   if (!started) return <WelcomeScreen onStart={() => { trackPulseEvent("demo_started"); setStarted(true); }} />;
 
   const openOrder = (symbol: string, side: OrderSide) => { setSelectedSymbol(symbol); setOrderSide(side); setOrderOpen(true); };
-  const handleFilled = (confirmation: OrderConfirmation) => { const pending = confirmation.status === "PENDING"; if (!pending) addFilledPosition(confirmation); trackPulseEvent(pending ? "order_placed_pending" : "order_filled", { symbol: confirmation.symbol, side: confirmation.side, quantity: confirmation.quantity }); queryClient.invalidateQueries({ queryKey: ["orders"] }); setToast(pending ? `${confirmation.side === "BUY" ? "Buy" : "Sell"} ${confirmation.symbol} placed (pending)` : `${confirmation.side === "BUY" ? "Buy" : "Sell"} ${confirmation.symbol} filled`); };
+  const handleFilled = (confirmation: OrderConfirmation) => {
+    const pending = confirmation.status === "PENDING";
+    if (!pending && portfolioDemo) addFilledPosition(confirmation);
+    trackPulseEvent(pending ? "order_placed_pending" : "order_filled", {
+      symbol: confirmation.symbol, side: confirmation.side, quantity: confirmation.quantity,
+    });
+    refreshPortfolio();
+    setToast(`${confirmation.symbol} ${pending ? "order pending" : "order filled"}`);
+  };
 
   return <div className="pulse-root" data-reduced-motion={prefs.reducedMotion}>
     {selectedSymbol ? <SymbolDetailScreen symbol={selectedSymbol} onBack={() => setSelectedSymbol(null)} onTrade={(side) => openOrder(selectedSymbol, side)} onToast={setToast} /> : <MainShell onSelectSymbol={setSelectedSymbol} onOpenAddSymbol={() => setAddSymbolOpen(true)} onOpenTrader={setSelectedTrader} onToast={setToast} onOpenUtilitySheet={setUtilitySheet} />}
@@ -86,8 +101,8 @@ function PulseApp() {
 function WelcomeScreen({ onStart }: { onStart: () => void }) {
   return <div className="welcome-screen">
     <div className="welcome-mark"><ActivityLogIcon /></div>
-    <div className="welcome-copy"><p className="eyebrow">THE MARKET'S HEARTBEAT</p><h1>PULSE</h1><p className="welcome-tagline">Trade global markets with a clearer view of what moves them.</p></div>
-    <div className="welcome-principles"><div><span className="principle-dot sky" /><span>Six markets in one watchlist</span></div><div><span className="principle-dot green" /><span>Transparent $2 / lot fee</span></div><div><LockClosedIcon /><span>Device check before each order</span></div></div>
+    <div className="welcome-copy"><p className="eyebrow">TRADING SIMULATOR</p><h1>PULSE</h1><p className="welcome-tagline">Practice placing orders and track what each trade does to your demo balance.</p></div>
+    <div className="welcome-principles"><div><span className="principle-dot sky" /><span>Simulated market quotes</span></div><div><span className="principle-dot green" /><span>$2 fee per lot</span></div><div><LockClosedIcon /><span>Optional order confirmation</span></div></div>
     <button className="primary-button welcome-button" onClick={onStart} type="button">Start with demo <ChevronRightIcon /></button>
     <p className="welcome-footnote">$10,000 virtual balance · No deposit required</p>
   </div>;
@@ -116,19 +131,32 @@ function HomeScreen({ onSelectSymbol, onOpenAddSymbol, onToast, onOpenUtilityShe
   const [sort, setSort] = useState<"alphabetical" | "change" | "volume">("change");
   const rows = sortWatchlist(watchlist.map((symbol) => ({ symbol, favorite: true })), quotes, sort);
   const rowQuotes = rows.map((item) => quotes[item.symbol]).filter(Boolean);
-  const { data: homeSummary } = useQuery({ queryKey: ["portfolio-summary"], queryFn: () => portfolioRepository.getSummary() });
+  const { data: homeSummary, isError, refetch } = useQuery({ queryKey: ["portfolio-summary"], queryFn: () => portfolioRepository.getSummary() });
   const prefs = usePreferences();
-  const homeEquity = prefs.hideBalances ? "••••••" : homeSummary ? formatMoney(homeSummary.equity) : "Loading";
-  const homePnl = homeSummary ? formatSignedMoney(homeSummary.dailyPnl) : "";
-  const homePct = homeSummary ? `(${formatSignedPercent(homeSummary.dailyPnlPct)} today)` : "";
+  const homeEquity = prefs.hideBalances ? "••••••" : homeSummary ? formatMoney(homeSummary.equity) : isError ? "Unavailable" : "Loading…";
+  const positive = (homeSummary?.dailyPnl ?? 0) >= 0;
+  const mover = [...rowQuotes].sort((a, b) => Math.abs(b.changePct) - Math.abs(a.changePct))[0];
   return <MobileScroll className="app-screen"><main className="screen-content">
-    <ScreenHeader title="Good morning, Raka" subtitle="Friday, 28 August 2026" action={<button className="icon-button notification-button" aria-label="Notifications" onClick={() => onOpenUtilitySheet("notifications")} type="button"><BellIcon />{prefs.priceAlerts ? <span className="notification-dot" /> : null}</button>} />
-    <section className="balance-section" aria-label="Demo account summary"><div className="balance-meta"><span>Demo account · $10,000 virtual</span><button className="account-switcher" onClick={() => onOpenUtilitySheet("account")} type="button">PULSE-004821 <CaretSortIcon /></button></div><div className="balance-value">{homeEquity}</div><div className="balance-change positive">{prefs.hideBalances ? <span className="muted">Balances hidden in Preferences</span> : homeSummary ? <><ArrowUpIcon /><span>{homePnl}</span><span className="muted">{homePct}</span></> : <span className="muted">Loading account summary</span>}</div></section>
+    <ScreenHeader title="Market watch" subtitle={portfolioDemo ? "Practice session" : "Demo account"} action={<button className="icon-button notification-button" aria-label="Notifications" onClick={() => onOpenUtilitySheet("notifications")} type="button"><BellIcon />{prefs.priceAlerts ? <span className="notification-dot" /> : null}</button>} />
+    <section className="balance-section" aria-label="Demo account summary">
+      <div className="balance-meta"><span>Demo equity · USD</span><button className="account-switcher" onClick={() => onOpenUtilitySheet("account")} type="button">PULSE-004821 <CaretSortIcon /></button></div>
+      <div className="balance-value">{homeEquity}</div>
+      <div className={`balance-change ${positive ? "positive" : "negative"}`} role="status">
+        {isError ? <button className="text-button" onClick={() => refetch()} type="button">Retry account summary</button>
+          : prefs.hideBalances ? <span className="muted">Balances hidden in Preferences</span>
+          : homeSummary ? <>{positive ? <ArrowUpIcon /> : <ArrowDownIcon />}<span>{formatSignedMoney(homeSummary.dailyPnl)}</span><span className="muted">{formatSignedPercent(homeSummary.dailyPnlPct)} open P&amp;L</span></>
+          : <span className="muted">Loading account summary</span>}
+      </div>
+    </section>
     <div className="market-status"><span className="live-dot" /> Demo market feed <span className="status-divider" /> Simulated quotes</div>
     <nav className="section-tabs" aria-label="Home sections">{(["watchlist", "market", "movers", "calendar"] as const).map((item) => <button className={section === item ? "active" : ""} key={item} onClick={() => setSection(item)} type="button">{item === "watchlist" ? "Watchlist" : item === "market" ? "Market" : item === "movers" ? "Movers" : "Calendar"}</button>)}</nav>
     {section === "watchlist" ? <section className="watchlist-section" aria-labelledby="watchlist-heading"><div className="section-heading"><div><h2 id="watchlist-heading">Your watchlist</h2><span className="count-label">{rowQuotes.length} symbols</span></div><div className="heading-actions"><button className="text-button" onClick={onOpenAddSymbol} type="button"><PlusIcon /> Add</button><button className="icon-button small" aria-label="Change sort order" onClick={() => setSort(sort === "change" ? "alphabetical" : sort === "alphabetical" ? "volume" : "change")} type="button"><MixIcon /></button></div></div><div className="sort-label">Sorted by {sort === "change" ? "daily change" : sort}</div>{rowQuotes.length ? <div className="market-list">{rowQuotes.map((quote) => <QuoteRow key={quote.symbol} quote={quote} onSelect={() => onSelectSymbol(quote.symbol)} />)}</div> : <EmptyWatchlist onOpenAddSymbol={onOpenAddSymbol} />}</section> : null}
     {section === "market" ? <MarketOverview onSelectSymbol={onSelectSymbol} /> : null}{section === "movers" ? <MoversOverview onSelectSymbol={onSelectSymbol} onToast={onToast} /> : null}{section === "calendar" ? <CalendarOverview /> : null}
-    <section className="insight-strip"><div className="insight-icon"><LightningBoltIcon /></div><div><p className="insight-label">PULSE INSIGHT</p><p className="insight-copy">Gold is holding above <strong>2,360</strong>. Watch the US session for momentum.</p></div><ChevronRightIcon /></section>
+    {mover && <button className="insight-strip" type="button" onClick={() => onSelectSymbol(mover.symbol)}>
+      <span className="insight-icon"><ActivityLogIcon /></span>
+      <span><span className="insight-label">Largest watchlist move</span><span className="insight-copy">{mover.name} · {formatSignedPercent(mover.changePct)}</span></span>
+      <ChevronRightIcon />
+    </button>}
   </main></MobileScroll>;
 }
 
@@ -140,16 +168,54 @@ function EmptyWatchlist({ onOpenAddSymbol }: { onOpenAddSymbol: () => void }) { 
 
 function MarketOverview({ onSelectSymbol }: { onSelectSymbol: (symbol: string) => void }) { return <section className="overview-section"><div className="section-heading"><div><h2>Market snapshot</h2><span className="count-label">Major instruments</span></div></div><div className="category-list"><CategoryRow title="Forex" symbols={["EURUSD", "GBPUSD", "USDJPY"]} onSelectSymbol={onSelectSymbol} /><CategoryRow title="Commodities" symbols={["XAUUSD"]} onSelectSymbol={onSelectSymbol} /><CategoryRow title="Indices" symbols={["US30", "NAS100"]} onSelectSymbol={onSelectSymbol} /></div></section>; }
 function CategoryRow({ title, symbols, onSelectSymbol }: { title: string; symbols: string[]; onSelectSymbol: (symbol: string) => void }) { return <div className="category-row"><div className="category-title">{title}</div>{symbols.map((symbol) => <button className="category-symbol" key={symbol} onClick={() => onSelectSymbol(symbol)} type="button"><span>{symbol}</span><span className={quotes[symbol].changePct >= 0 ? "positive" : "negative"}>{formatSignedPercent(quotes[symbol].changePct)}</span></button>)}</div>; }
-function MoversOverview({ onSelectSymbol, onToast }: { onSelectSymbol: (symbol: string) => void; onToast: (message: string) => void }) { const movers = [quotes.XAUUSD, quotes.NAS100, quotes.USDJPY, quotes.US30]; return <section className="overview-section"><div className="section-heading"><div><h2>Top movers</h2><span className="count-label">Today across PULSE</span></div><button className="icon-button small" aria-label="Refresh movers" onClick={() => { queryClient.invalidateQueries({ queryKey: ["candles"] }); onToast("Movers refreshed"); }} type="button"><ReloadIcon /></button></div><div className="market-list">{movers.map((quote) => <QuoteRow key={quote.symbol} quote={quote} onSelect={() => onSelectSymbol(quote.symbol)} />)}</div></section>; }
-function CalendarOverview() { return <section className="overview-section"><div className="section-heading"><div><h2>Economic calendar</h2><span className="count-label">Friday · 28 Aug</span></div></div><div className="calendar-list"><CalendarItem time="14:30" region="USD" title="Core PCE Price Index" impact="High" /><CalendarItem time="16:00" region="USD" title="Michigan Consumer Sentiment" impact="Medium" /><CalendarItem time="19:00" region="EUR" title="ECB Lane speaks" impact="Low" /></div></section>; }
+function MoversOverview({ onSelectSymbol }: { onSelectSymbol: (symbol: string) => void; onToast: (message: string) => void }) {
+  const movers = Object.values(quotes).sort((a, b) => Math.abs(b.changePct) - Math.abs(a.changePct));
+  return <section className="overview-section">
+    <div className="section-heading"><div><h2>Top movers</h2><span className="count-label">Ranked by absolute change in the demo feed</span></div></div>
+    <div className="market-list">{movers.map(quote => <QuoteRow key={quote.symbol} quote={quote} onSelect={() => onSelectSymbol(quote.symbol)} />)}</div>
+  </section>;
+}
+function CalendarOverview() { return <section className="overview-section"><div className="section-heading"><div><h2>Economic calendar</h2><span className="count-label">Sample events · simulated schedule</span></div></div><div className="calendar-list"><CalendarItem time="14:30" region="USD" title="Core PCE Price Index" impact="High" /><CalendarItem time="16:00" region="USD" title="Michigan Consumer Sentiment" impact="Medium" /><CalendarItem time="19:00" region="EUR" title="ECB speech" impact="Low" /></div></section>; }
 function CalendarItem({ time, region, title, impact }: { time: string; region: string; title: string; impact: "High" | "Medium" | "Low" }) { return <div className="calendar-item"><span className="calendar-time">{time}</span><span className="calendar-region">{region}</span><div><strong>{title}</strong><span>{impact} impact</span></div><span className={`impact-dot ${impact.toLowerCase()}`} /></div>; }
 
 function SymbolDetailScreen({ symbol, onBack, onTrade, onToast }: { symbol: string; onBack: () => void; onTrade: (side: OrderSide) => void; onToast: (message: string) => void }) {
-  const [timeframe, setTimeframe] = useState("1H");
-  const quote = quotes[symbol] ?? quotes.EURUSD;
-  const { data: candles = [], isLoading: candlesLoading } = useQuery({ queryKey: ["candles", symbol, timeframe], queryFn: () => marketRepository.getCandles(symbol, timeframe) });
+  const [timeframe, setTimeframe] = useState("15m");
+  const quote = quotes[symbol];
+  const { data: candles = [], isLoading, isFetching, refetch } = useQuery({
+    queryKey: ["candles", symbol, timeframe], queryFn: () => marketRepository.getCandles(symbol, timeframe),
+  });
   const positive = quote.changePct >= 0;
-  return <MobileScroll className="app-screen detail-screen"><main className="screen-content"><div className="detail-topbar"><button className="icon-button" aria-label="Back to watchlist" onClick={onBack} type="button"><ArrowLeftIcon /></button><div><p className="screen-kicker">{quote.category}</p><h1 className="screen-title detail-title">{quote.symbol}</h1></div><button className="icon-button" aria-label="Symbol details" onClick={() => onToast(`${quote.name} · Min ${quote.minLot.toFixed(2)} lot · $2/lot`)} type="button"><DotsHorizontalIcon /></button></div><section className="symbol-quote"><div><p className="symbol-long-name">{quote.name}</p><div className="symbol-price">{formatPrice(quote.last, quote.digits)}</div><div className={positive ? "positive" : "negative"}>{formatSignedPercent(quote.changePct)} today</div></div><div className="quote-pair"><div><span>Bid</span><strong>{formatPrice(quote.bid, quote.digits)}</strong></div><div><span>Ask</span><strong>{formatPrice(quote.ask, quote.digits)}</strong></div></div></section><div className="spec-row"><span>Spread <strong>{quote.spread.toFixed(quote.category === "FOREX" ? 1 : 2)}</strong></span><span>Volume <strong>{quote.volume}</strong></span><span><span className="live-dot" /> Live</span></div><section className="chart-section"><div className="chart-toolbar"><div className="timeframes">{["15m", "1H", "4H", "1D"].map((item) => <button className={timeframe === item ? "active" : ""} key={item} onClick={() => setTimeframe(item)} type="button">{item}</button>)}</div><button className="chart-tool-button" aria-label="Chart settings" onClick={() => setTimeframe(timeframe)} type="button"><GearIcon /></button></div>{candlesLoading ? <div className="chart-caption"><span>Loading chart…</span></div> : <CandleChart candles={candles} positive={positive} digits={quote.digits} />}<div className="chart-caption"><span>Low 2,349.20</span><span>High 2,374.90</span></div></section><section className="detail-info"><div><span>Market hours</span><strong>Mon–Fri · 24/5</strong></div><div><span>Minimum lot</span><strong>{quote.minLot.toFixed(2)}</strong></div><div><span>Commission</span><strong>$2.00 / lot</strong></div></section><div className="trade-actions"><button className="trade-button sell" onClick={() => onTrade("SELL")} type="button"><span>Sell</span><strong>{formatPrice(quote.bid, quote.digits)}</strong></button><button className="trade-button buy" onClick={() => onTrade("BUY")} type="button"><span>Buy</span><strong>{formatPrice(quote.ask, quote.digits)}</strong></button></div></main></MobileScroll>;
+  return <MobileScroll className="app-screen detail-screen"><main className="screen-content">
+    <div className="detail-topbar">
+      <button className="icon-button" aria-label="Back to watchlist" onClick={onBack} type="button"><ArrowLeftIcon /></button>
+      <div><p className="screen-kicker">{quote.category}</p><h1 className="screen-title detail-title">{quote.symbol}</h1></div>
+    </div>
+    <section className="symbol-quote">
+      <div><p className="symbol-long-name">{quote.name}</p><div className="symbol-price">{formatPrice(quote.last, quote.digits)}</div>
+        <div className={positive ? "positive" : "negative"}>{formatSignedPercent(quote.changePct)} demo change</div>
+      </div>
+      <div className="quote-pair"><div><span>Bid</span><strong>{formatPrice(quote.bid, quote.digits)}</strong></div>
+        <div><span>Ask</span><strong>{formatPrice(quote.ask, quote.digits)}</strong></div></div>
+    </section>
+    <div className="spec-row"><span>Spread <strong>{quote.spread.toFixed(quote.category === "FOREX" ? 1 : 2)}</strong></span>
+      <span>Volume <strong>{quote.volume}</strong></span><span>Simulated</span></div>
+    <section className="chart-section">
+      <div className="chart-toolbar"><div className="timeframes">
+        {["1m", "15m", "1D"].map(item => <button className={timeframe === item ? "active" : ""} aria-pressed={timeframe === item} key={item} onClick={() => setTimeframe(item)} type="button">{item}</button>)}
+      </div><button className="chart-tool-button" aria-label="Refresh candles" disabled={isFetching} onClick={() => refetch()} type="button"><ReloadIcon /></button></div>
+      {isLoading || !candles.length ? <div className="chart-caption" role="status">{isLoading ? "Loading chart…" : "No candles available. Refresh the chart to retry."}</div> : <>
+        <CandleChart candles={candles} positive={positive} digits={quote.digits} />
+        <div className="chart-caption"><span>Low {formatPrice(Math.min(...candles.map(c => c.low)), quote.digits)}</span><span>High {formatPrice(Math.max(...candles.map(c => c.high)), quote.digits)}</span></div>
+      </>}
+    </section>
+    <section className="detail-info"><div><span>Contract size</span><strong>{quote.contractSize.toLocaleString("en-US")}</strong></div>
+      <div><span>Minimum lot</span><strong>{quote.minLot.toFixed(2)}</strong></div><div><span>Commission</span><strong>$2.00 / lot</strong></div>
+    </section>
+    <div className="trade-actions">
+      <button className="trade-button sell" onClick={() => onTrade("SELL")} type="button"><span>Sell</span><strong>{formatPrice(quote.bid, quote.digits)}</strong></button>
+      <button className="trade-button buy" onClick={() => onTrade("BUY")} type="button"><span>Buy</span><strong>{formatPrice(quote.ask, quote.digits)}</strong></button>
+    </div>
+  </main></MobileScroll>;
 }
 
 function OrderSheet({ open, symbol, initialSide, onOpenChange, onFilled, onViewPortfolio }: { open: boolean; symbol: string; initialSide: OrderSide; onOpenChange: (open: boolean) => void; onFilled: (confirmation: OrderConfirmation) => void; onViewPortfolio: () => void }) {
@@ -164,16 +230,71 @@ function OrderSheet({ open, symbol, initialSide, onOpenChange, onFilled, onViewP
   const orderType = watch("orderType") ?? "MARKET";
   const quantity = watch("quantity") ?? quote.minLot;
   const draft = { symbol, side, orderType, quantity, stopLoss: stopLoss ? Number(stopLoss) : undefined, takeProfit: takeProfit ? Number(takeProfit) : undefined } satisfies OrderDraft;
-  const preview = calculateOrderPreview(draft, quote, 10172.84);
+  const { data: account, isError: accountError } = useQuery({ queryKey: ["portfolio-summary"], queryFn: () => portfolioRepository.getSummary(), enabled: open });
+  const preview = calculateOrderPreview(draft, quote, account?.freeMargin ?? 0);
   useEffect(() => { if (open) { reset({ symbol, side: initialSide, orderType: "MARKET", quantity: quote.minLot }); setStopLoss(""); setTakeProfit(""); setStatus("editing"); setLocalError(undefined); setLastConfirmation(null); } }, [open, symbol, initialSide, quote.minLot, reset]);
   const submitOrder = (values: OrderDraft) => { const parsed = orderDraftSchema.safeParse({ ...values, ...draft }); if (!parsed.success) { setLocalError(parsed.error.issues[0]?.message ?? "Check the order details"); return; } trackPulseEvent("order_previewed", { symbol, side, quantity }); setLocalError(undefined); if (getPreferences().deviceConfirmation) { setStatus("auth"); } else { void authenticate(); } };
   const authenticate = async () => { setStatus("processing"); try { const confirmation = await tradingRepository.placeOrder(draft); setLastConfirmation(confirmation); onFilled(confirmation); setStatus("filled"); } catch (error) { setLocalError(error instanceof Error ? error.message : "Order could not be filled"); setStatus("error"); } };
   const filledPending = lastConfirmation?.status === "PENDING";
-  return <BottomSheet open={open} onOpenChange={onOpenChange} title={status === "filled" ? (filledPending ? "Order placed" : "Order filled") : status === "auth" ? "Confirm order" : "New order"} description={status === "filled" ? (filledPending ? "Your pending order is waiting for the market." : "Your position is now live in Portfolio.") : `${symbol} · Demo account`} snap={0.84}><div className="order-sheet-content">{status === "filled" ? <FilledOrder confirmation={{ symbol: lastConfirmation?.symbol ?? symbol, side: lastConfirmation?.side ?? side, quantity: lastConfirmation?.quantity ?? quantity, filledPrice: lastConfirmation?.filledPrice ?? (side === "BUY" ? quote.ask : quote.bid), status: lastConfirmation?.status }} onClose={onViewPortfolio} /> : status === "auth" ? <AuthStep onCancel={() => setStatus("editing")} onAuthenticate={authenticate} /> : status === "processing" ? <ProcessingStep /> : <form onSubmit={handleSubmit(submitOrder)}><div className="order-side-toggle"><button className={side === "BUY" ? "active buy" : "buy"} onClick={() => setValue("side", "BUY")} type="button">Buy <span>{formatPrice(quote.ask, quote.digits)}</span></button><button className={side === "SELL" ? "active sell" : "sell"} onClick={() => setValue("side", "SELL")} type="button">Sell <span>{formatPrice(quote.bid, quote.digits)}</span></button></div><div className="form-row"><label htmlFor="order-type">Order type</label><div className="order-type-toggle" id="order-type">{(["MARKET", "LIMIT", "STOP"] as OrderType[]).map((item) => <button className={orderType === item ? "active" : ""} key={item} onClick={() => setValue("orderType", item)} type="button">{item === "MARKET" ? "Market" : item === "LIMIT" ? "Limit" : "Stop"}</button>)}</div></div><label className="form-row quantity-field" htmlFor="quantity"><span>Quantity <em>lots</em></span><div className="quantity-control"><button onClick={() => setValue("quantity", Math.max(quote.minLot, Number((quantity - 0.01).toFixed(2))))} type="button">−</button><KeyboardInput id="quantity" type="number" step="0.01" min={quote.minLot} inputMode="decimal" {...register("quantity", { valueAsNumber: true })} /><button onClick={() => setValue("quantity", Number((quantity + 0.01).toFixed(2)))} type="button">+</button></div>{errors.quantity ? <span className="field-error">{errors.quantity.message}</span> : null}</label><div className="optional-fields"><label htmlFor="stop-loss">Stop loss <span>optional</span><KeyboardInput id="stop-loss" placeholder="Optional" inputMode="decimal" value={stopLoss} onChange={(event) => setStopLoss(event.target.value)} /></label><label htmlFor="take-profit">Take profit <span>optional</span><KeyboardInput id="take-profit" placeholder="Optional" inputMode="decimal" value={takeProfit} onChange={(event) => setTakeProfit(event.target.value)} /></label></div><div className="preview-panel"><div><span>Required margin</span><strong>{formatMoney(preview.marginRequired)}</strong></div><div><span>Est. fee</span><strong>{formatMoney(preview.estimatedFee)}</strong></div><div><span>Free margin after</span><strong>{formatMoney(preview.availableMargin - preview.marginRequired - preview.estimatedFee)}</strong></div></div>{localError || !preview.isValid ? <div className="form-error" role="alert">{localError ?? preview.error}</div> : null}<button className={`primary-button confirm-order ${side.toLowerCase()}`} disabled={!preview.isValid} type="submit">Review {side === "BUY" ? "buy" : "sell"} order <ChevronRightIcon /></button><p className="protected-note"><LockClosedIcon /> You'll confirm with device authentication</p></form>}</div></BottomSheet>;
+  const prefs = usePreferences();
+  const ready = Boolean(account) && !accountError && preview.isValid;
+  return <BottomSheet open={open} onOpenChange={onOpenChange}
+    title={status === "filled" ? (filledPending ? "Order placed" : "Order filled") : status === "auth" ? "Confirm order" : "New order"}
+    description={`${symbol} · Demo account`} snap={0.84}>
+    <div className="order-sheet-content">
+      {status === "filled" && lastConfirmation ? <FilledOrder confirmation={lastConfirmation} onClose={onViewPortfolio} />
+        : status === "auth" ? <AuthStep onCancel={() => setStatus("editing")} onAuthenticate={authenticate} />
+        : status === "processing" ? <ProcessingStep /> : <form onSubmit={handleSubmit(values => { if (ready) submitOrder(values); })}>
+        <div className="order-side-toggle">{(["BUY", "SELL"] as const).map(item =>
+          <button key={item} aria-pressed={side === item} className={`${item.toLowerCase()}${side === item ? " active" : ""}`} onClick={() => setValue("side", item)} type="button">
+            {item === "BUY" ? "Buy" : "Sell"} <span>{formatPrice(item === "BUY" ? quote.ask : quote.bid, quote.digits)}</span>
+          </button>)}</div>
+        <div className="form-row"><span>Order type</span><div className="order-type-toggle" role="group" aria-label="Order type">
+          {(["MARKET", "LIMIT", "STOP"] as OrderType[]).map(item => <button aria-pressed={orderType === item} className={orderType === item ? "active" : ""} key={item} onClick={() => setValue("orderType", item)} type="button">{item === "MARKET" ? "Market" : item === "LIMIT" ? "Limit" : "Stop"}</button>)}
+        </div></div>
+        <div className="form-row quantity-field">
+          <label htmlFor="quantity">Quantity <em>lots</em></label>
+          <div className="quantity-control">
+            <button aria-label="Decrease quantity" onClick={() => setValue("quantity", Math.max(quote.minLot, Number((quantity - 0.01).toFixed(2))))} type="button">−</button>
+            <KeyboardInput id="quantity" type="number" step="0.01" min={quote.minLot} inputMode="decimal" {...register("quantity", { valueAsNumber: true })} />
+            <button aria-label="Increase quantity" onClick={() => setValue("quantity", Number((quantity + 0.01).toFixed(2)))} type="button">+</button>
+          </div>{errors.quantity && <span className="field-error">{errors.quantity.message}</span>}
+        </div>
+        <div className="optional-fields">
+          <label htmlFor="stop-loss">Stop loss <span>optional</span><KeyboardInput id="stop-loss" placeholder="Optional" inputMode="decimal" value={stopLoss} onChange={event => setStopLoss(event.target.value)} /></label>
+          <label htmlFor="take-profit">Take profit <span>optional</span><KeyboardInput id="take-profit" placeholder="Optional" inputMode="decimal" value={takeProfit} onChange={event => setTakeProfit(event.target.value)} /></label>
+        </div>
+        {account && Number.isFinite(quantity) && <div className="preview-panel">
+          <div><span>Required margin</span><strong>{formatMoney(preview.marginRequired)}</strong></div>
+          <div><span>Est. fee</span><strong>{formatMoney(preview.estimatedFee)}</strong></div>
+          <div><span>Free margin after</span><strong>{prefs.hideBalances ? "••••••" : formatMoney(preview.availableMargin - preview.marginRequired - preview.estimatedFee)}</strong></div>
+        </div>}
+        {accountError ? <button type="button" className="text-button" onClick={refreshPortfolio}>Margin unavailable. Retry</button>
+          : !account ? <p role="status">Loading available margin…</p>
+          : (localError || !preview.isValid) && <div className="form-error" role="alert">{localError ?? preview.error}</div>}
+        <button className={`primary-button confirm-order ${side.toLowerCase()}`} disabled={!ready} type="submit">{prefs.deviceConfirmation ? "Review" : "Place"} {side === "BUY" ? "buy" : "sell"} order</button>
+        <p className="protected-note">{orderType !== "MARKET" ? "Pending demo orders stay open until cancelled." : "This order uses virtual funds."}</p>
+      </form>}
+    </div>
+  </BottomSheet>;
 }
-function AuthStep({ onCancel, onAuthenticate }: { onCancel: () => void; onAuthenticate: () => void }) { return <div className="auth-step"><div className="auth-lock"><LockClosedIcon /></div><h3>Authorize this trade</h3><p>Use your device authentication to send the order securely.</p><button className="primary-button" onClick={onAuthenticate} type="button">Use Face ID <ChevronRightIcon /></button><button className="text-button centered" onClick={onCancel} type="button">Back to order</button></div>; }
+function AuthStep({ onCancel, onAuthenticate }: { onCancel: () => void; onAuthenticate: () => void }) {
+  return <div className="auth-step"><div className="auth-lock"><LockClosedIcon /></div>
+    <h3>Confirm demo order</h3><p>This uses virtual funds. No biometric check is performed.</p>
+    <button className="primary-button" onClick={onAuthenticate} type="button">Place demo order</button>
+    <button className="text-button centered" onClick={onCancel} type="button">Back to order</button>
+  </div>;
+}
 function ProcessingStep() { return <div className="auth-step"><div className="processing-ring"><ActivityLogIcon /></div><h3>Sending order</h3><p>Checking margin and routing your order to the market.</p><div className="processing-line"><span /></div></div>; }
-function FilledOrder({ confirmation, onClose }: { confirmation: { symbol: string; side: OrderSide; quantity: number; filledPrice: number; status?: string }; onClose: () => void }) { const pending = confirmation.status === "PENDING"; return <div className="filled-step"><div className="success-mark"><CheckIcon /></div><h3>{confirmation.side === "BUY" ? "Buy" : "Sell"} order {pending ? "placed" : "filled"}</h3><p>{confirmation.quantity.toFixed(2)} lot {confirmation.symbol} at <strong>{formatPrice(confirmation.filledPrice, quotes[confirmation.symbol]?.digits ?? 2)}</strong></p><div className="filled-summary"><span>{pending ? "Pending order" : "Position opened"}</span><strong>{pending ? "Fills when the market reaches your trigger" : "Live P&L will update here"}</strong></div><button className="primary-button" onClick={onClose} type="button">View portfolio <ChevronRightIcon /></button></div>; }
+function FilledOrder({ confirmation, onClose }: { confirmation: { symbol: string; side: OrderSide; quantity: number; filledPrice: number; status?: string }; onClose: () => void }) {
+  const pending = confirmation.status === "PENDING";
+  return <div className="filled-step"><div className="success-mark"><CheckIcon /></div>
+    <h3>{confirmation.side === "BUY" ? "Buy" : "Sell"} order {pending ? "placed" : "filled"}</h3>
+    <p>{confirmation.quantity.toFixed(2)} lot {confirmation.symbol}{!pending && <> at <strong>{formatPrice(confirmation.filledPrice, quotes[confirmation.symbol]?.digits ?? 2)}</strong></>}</p>
+    <div className="filled-summary"><span>{pending ? "Pending order" : "Position opened"}</span><strong>{pending ? "Cancel in Portfolio history" : "Virtual funds only"}</strong></div>
+    <button className="primary-button" onClick={onClose} type="button">View portfolio</button>
+  </div>;
+}
 
 function AddSymbolSheet({ open, onOpenChange, onToast }: { open: boolean; onOpenChange: (open: boolean) => void; onToast: (message: string) => void }) {
   const keyboard = useKeyboard(); const addToWatchlist = usePulseStore((state) => state.addToWatchlist); const [query, setQuery] = useState(""); const results = useMemo(() => symbolCatalog.filter((item) => !query || `${item.symbol} ${item.name}`.toLowerCase().includes(query.toLowerCase())), [query]); const close = () => { keyboard.hide(); setQuery(""); onOpenChange(false); };
@@ -181,32 +302,244 @@ function AddSymbolSheet({ open, onOpenChange, onToast }: { open: boolean; onOpen
 }
 
 function PortfolioScreen({ onToast }: { onToast: (message: string) => void }) {
-  const positions = usePulseStore((state) => state.positions); const [section, setSection] = useState<"open" | "history" | "analytics">("open"); const totalPnl = positions.reduce((sum, position) => sum + position.unrealizedPnl, 0);
-  const { data: summary, isLoading: summaryLoading, isError: summaryError, refetch: refetchSummary } = useQuery({ queryKey: ["portfolio-summary"], queryFn: () => portfolioRepository.getSummary() });
-  const { data: curve = equityCurve, isLoading: curveLoading } = useQuery({ queryKey: ["equity-curve"], queryFn: () => portfolioRepository.getEquityCurve() });
-  const equity = summary ? formatMoney(summary.equity) : "$10,248.60"; const equityPct = summary ? formatSignedPercent(summary.dailyPnlPct) : "+2.49%"; const freeMargin = summary ? formatMoney(summary.freeMargin) : "$10,201.24"; const marginLevel = summary ? `Margin level ${summary.marginLevel.toLocaleString("en-US", { maximumFractionDigits: 0 })}%` : "Margin level 21,641%";
-  return <MobileScroll className="app-screen"><main className="screen-content"><ScreenHeader title="Portfolio" subtitle="Demo account" action={<button className="icon-button" aria-label="Refresh portfolio" onClick={() => { refetchSummary(); }} type="button"><ReloadIcon /></button>} />{summaryLoading ? <section className="portfolio-summary" aria-busy="true"><div><span>Equity</span><strong>Loading…</strong></div></section> : summaryError ? <section className="portfolio-summary"><div><span>Equity</span><strong>{equity}</strong><em>Offline demo data</em></div></section> : <section className="portfolio-summary"><div><span>Equity</span><strong>{equity}</strong><em className="positive">{equityPct}</em></div><div><span>Free margin</span><strong>{freeMargin}</strong><em>{marginLevel}</em></div></section>}<section className="equity-chart-block"><div className="section-heading"><div><h2>Equity curve</h2><span className="count-label">Last 7 days</span></div><span className="positive chart-total">+$298.60</span></div>{curveLoading ? <div className="chart-caption"><span>Loading chart…</span></div> : <LineChart values={curve} positive />}<div className="chart-caption"><span>Aug 22</span><span>Today</span></div></section><nav className="section-tabs portfolio-tabs" aria-label="Portfolio sections">{(["open", "history", "analytics"] as const).map((item) => <button className={section === item ? "active" : ""} key={item} onClick={() => setSection(item)} type="button">{item === "open" ? `Open (${positions.length})` : item[0].toUpperCase() + item.slice(1)}</button>)}</nav>{section === "open" ? <section className="positions-section"><div className="section-heading"><div><h2>Open positions</h2><span className="count-label">Live P&L · {formatSignedMoney(totalPnl)}</span></div></div>{positions.length ? <div className="position-list">{positions.map((position) => <PositionRow key={position.id} position={position} onToast={onToast} />)}</div> : <div className="empty-state compact"><strong>No open positions</strong><p>Your next filled order will appear here.</p></div>}</section> : null}{section === "history" ? <HistorySection /> : null}{section === "analytics" ? <AnalyticsSection /> : null}<div className="risk-note"><span className="risk-bar" /><div><strong>Risk is in range</strong><p>Margin level is well above your 100% warning threshold.</p></div><ChevronRightIcon /></div></main></MobileScroll>;
+  const positions = usePulseStore(state => state.positions);
+  const [section, setSection] = useState<"open" | "history" | "analytics">("open");
+  const { hideBalances } = usePreferences();
+  const totalPnl = positions.reduce((sum, position) => sum + position.unrealizedPnl, 0);
+  const { data: summary, isLoading, isError } = useQuery({ queryKey: ["portfolio-summary"], queryFn: () => portfolioRepository.getSummary() });
+  const { data: curve = [], isLoading: curveLoading, isError: curveError } = useQuery({ queryKey: ["equity-curve"], queryFn: () => portfolioRepository.getEquityCurve() });
+  const delta = curve.length > 1 ? curve[curve.length - 1] - curve[0] : null;
+  const amount = (value: number) => hideBalances ? "••••••" : formatMoney(value);
+  return <MobileScroll className="app-screen"><main className="screen-content">
+    <ScreenHeader title="Portfolio" subtitle="Demo account" action={<button className="icon-button" aria-label="Refresh portfolio" onClick={() => { refreshPortfolio(); void tradingRepository.getPositions(); }} type="button"><ReloadIcon /></button>} />
+    <section className="portfolio-summary" aria-busy={isLoading}>
+      {isLoading ? <strong>Loading account…</strong> : isError || !summary ? <button type="button" className="text-button" onClick={refreshPortfolio}>Account unavailable. Retry</button> : <>
+        <div><span>Equity</span><strong>{amount(summary.equity)}</strong><em>{hideBalances ? "Hidden" : formatSignedPercent(summary.dailyPnlPct)}</em></div>
+        <div><span>Free margin</span><strong>{amount(summary.freeMargin)}</strong><em>{hideBalances ? "Hidden" : summary.marginUsed ? `Margin level ${summary.marginLevel.toFixed(0)}%` : "No margin in use"}</em></div>
+      </>}
+    </section>
+    {!hideBalances && <section className="equity-chart-block">
+      <div className="section-heading"><div><h2>Equity curve</h2><span className="count-label">{portfolioDemo ? "This demo session" : "Recorded demo values"}</span></div>
+        {delta != null && !curveError && <span className={`chart-total ${delta >= 0 ? "positive" : "negative"}`}>{formatSignedMoney(delta)}</span>}
+      </div>
+      {curveError ? <button type="button" className="text-button" onClick={refreshPortfolio}>Curve unavailable. Retry</button>
+        : delta == null ? <p role="status">{curveLoading ? "Loading chart…" : "The chart needs two equity values."}</p>
+        : <><LineChart values={curve} positive={delta >= 0} /><div className="chart-caption"><span>{amount(curve[0])}</span><span>{amount(curve[curve.length - 1])}</span></div></>}
+    </section>}
+    <nav className="section-tabs portfolio-tabs" aria-label="Portfolio sections">
+      {(["open", "history", "analytics"] as const).map(item => <button aria-pressed={section === item} className={section === item ? "active" : ""} key={item} onClick={() => setSection(item)} type="button">
+        {item === "open" ? `Open (${positions.length})` : item[0].toUpperCase() + item.slice(1)}
+      </button>)}
+    </nav>
+    {section === "open" && <section className="positions-section">
+      <div className="section-heading"><div><h2>Open positions</h2>{!hideBalances && summary && <span className="count-label">Open P&amp;L · {formatSignedMoney(totalPnl)}</span>}</div></div>
+      {positions.length ? <div className="position-list">{positions.map(position => <PositionRow key={position.id} position={position} onToast={onToast} />)}</div>
+        : <div className="empty-state compact" role="status">{isLoading ? "Loading positions…" : isError ? "Refresh the portfolio to check your positions." : <><strong>No open positions</strong><p>Your next filled order will appear here.</p></>}</div>}
+    </section>}
+    {section === "history" && <HistorySection />}
+    {section === "analytics" && <AnalyticsSection />}
+    {!hideBalances && summary && summary.marginUsed > 0 && <div className="risk-note"><span className="risk-bar" /><div><strong>Margin used · {amount(summary.marginUsed)}</strong><p>Equity less used margin gives your free margin.</p></div></div>}
+  </main></MobileScroll>;
 }
-function PositionRow({ position, onToast }: { position: import("./pulse/types").Position; onToast: (message: string) => void }) { const quote = quotes[position.symbol]; const [closing, setClosing] = useState(false); const pnl = position.unrealizedPnl + (quote ? (quote.last - position.openPrice) * position.quantity * quote.contractSize * (position.side === "BUY" ? 1 : -1) * 0.01 : 0); const close = async () => { if (closing) return; setClosing(true); try { await tradingRepository.closePosition(position.id); onToast(`${position.symbol} position closed`); } catch (error) { onToast(error instanceof Error ? error.message : "Could not close position"); setClosing(false); } }; return <div className="position-row"><div className="position-head"><div><strong>{position.symbol}</strong><span className={position.side === "BUY" ? "positive" : "negative"}>{position.side} · {position.quantity.toFixed(2)} lot</span></div><button className="small-close" disabled={closing} aria-busy={closing} onClick={close} type="button">{closing ? "Closing…" : "Close"}</button></div><div className="position-values"><span>Open <strong>{formatPrice(position.openPrice, quote?.digits ?? 2)}</strong></span><span>Current <strong>{formatPrice(quote?.last ?? position.currentPrice, quote?.digits ?? 2)}</strong></span><span className={pnl >= 0 ? "positive" : "negative"}><strong>{formatSignedMoney(pnl)}</strong></span></div></div>; }
-function HistorySection() { const { data: orders = [], isLoading: ordersLoading, refetch: refetchOrders } = useQuery({ queryKey: ["orders"], queryFn: () => tradingRepository.getOrders() }); const [cancelling, setCancelling] = useState<string | null>(null); const cancelPending = async (id: string) => { setCancelling(id); try { await tradingRepository.cancelOrder(id); await refetchOrders(); } finally { setCancelling(null); } }; const pending = orders.filter((o) => o.status === "PENDING"); const done = orders.filter((o) => o.status !== "PENDING"); return <section className="positions-section"><div className="section-heading"><div><h2>Recent history</h2><span className="count-label">{ordersLoading ? "Loading…" : `${orders.length} orders`}</span></div><button className="icon-button small" aria-label="Refresh history" onClick={() => refetchOrders()} type="button"><ReloadIcon /></button></div>{pending.length ? <div className="history-list">{pending.map((o) => <div key={o.id}><span className="history-icon"><ArrowUpIcon /></span><div><strong>{o.symbol} · {o.side} {Number(o.quantity).toFixed(2)} lot · {o.orderType}</strong><span>Pending</span></div><button className="small-close" disabled={cancelling === o.id} onClick={() => cancelPending(o.id)} type="button">{cancelling === o.id ? "Cancelling…" : "Cancel"}</button></div>)}</div> : null}{done.length ? <div className="history-list">{done.slice(0, 10).map((o) => <div key={o.id}><span className={`history-icon ${o.side === "BUY" ? "positive" : "negative"}`}>{o.side === "BUY" ? <ArrowUpIcon /> : <ArrowDownIcon />}</span><div><strong>{o.symbol} · {o.side} {Number(o.quantity).toFixed(2)} lot</strong><span>{o.orderType} · {o.status}</span></div><strong>{o.avgFillPrice != null ? formatPrice(o.avgFillPrice, 2) : o.status}</strong></div>)}</div> : (!ordersLoading ? <div className="empty-state compact"><strong>No order history yet</strong><p>Place a market or pending order to see it here.</p></div> : null)}</section>; }
+function PositionRow({ position, onToast }: { position: import("./pulse/types").Position; onToast: (message: string) => void }) {
+  const [closing, setClosing] = useState(false);
+  const { hideBalances } = usePreferences();
+  const digits = quotes[position.symbol]?.digits ?? 2;
+  const close = async () => {
+    if (closing) return;
+    setClosing(true);
+    try {
+      await tradingRepository.closePosition(position.id);
+      refreshPortfolio();
+      onToast(`${position.symbol} position closed`);
+    } catch (error) {
+      onToast(error instanceof Error ? error.message : "Could not close position");
+    } finally { setClosing(false); }
+  };
+  return <div className="position-row">
+    <div className="position-head"><div><strong>{position.symbol}</strong><span className={position.side === "BUY" ? "positive" : "negative"}>{position.side} · {position.quantity.toFixed(2)} lot</span></div>
+      <button className="small-close" disabled={closing} aria-label={`Close ${position.symbol} position`} aria-busy={closing} onClick={close} type="button">{closing ? "Closing…" : "Close"}</button>
+    </div>
+    <div className="position-values"><span>Open <strong>{formatPrice(position.openPrice, digits)}</strong></span>
+      <span>Current <strong>{formatPrice(position.currentPrice, digits)}</strong></span>
+      {!hideBalances && <span className={position.unrealizedPnl >= 0 ? "positive" : "negative"}><strong>{formatSignedMoney(position.unrealizedPnl)}</strong></span>}
+    </div>
+  </div>;
+}
+function HistorySection() {
+  const { data: orders = [], isLoading, isError, refetch } = useQuery({ queryKey: ["orders"], queryFn: () => tradingRepository.getOrders() });
+  const [cancelling, setCancelling] = useState<string | null>(null);
+  const [error, setError] = useState(false);
+  const cancelPending = async (id: string) => {
+    setCancelling(id);
+    setError(false);
+    try {
+      await tradingRepository.cancelOrder(id);
+      await refetch();
+    } catch { setError(true); }
+    finally { setCancelling(null); }
+  };
+  const pending = orders.filter(order => order.status === "PENDING");
+  const done = orders.filter(order => order.status !== "PENDING").slice(0, 10);
+  return <section className="positions-section">
+    <div className="section-heading"><div><h2>Recent history</h2><span className="count-label">{isLoading ? "Loading…" : isError ? "Unavailable" : `${orders.length} orders`}</span></div>
+      <button className="icon-button small" aria-label="Refresh history" onClick={() => refetch()} type="button"><ReloadIcon /></button>
+    </div>
+    {isError && <p role="alert">Could not load orders. Refresh history to retry.</p>}
+    {error && <p role="alert">Cancellation failed. Refresh history and try again.</p>}
+    {!isLoading && !isError && !orders.length && <div className="empty-state compact"><strong>No order history yet</strong><p>Place an order to see it here.</p></div>}
+    <div className="history-list">{[...pending, ...done].map(order => <div key={order.id}>
+      <span className={`history-icon ${order.side === "BUY" ? "positive" : "negative"}`}>{order.side === "BUY" ? <ArrowUpIcon /> : <ArrowDownIcon />}</span>
+      <div><strong>{order.symbol} · {order.side} {Number(order.quantity).toFixed(2)} lot</strong><span>{order.orderType} · {order.status}</span></div>
+      {order.status === "PENDING" ? <button className="small-close" disabled={Boolean(cancelling)} onClick={() => cancelPending(order.id)} type="button">{cancelling === order.id ? "Cancelling…" : "Cancel"}</button>
+        : order.avgFillPrice != null && <strong>{formatPrice(order.avgFillPrice, quotes[order.symbol]?.digits ?? 2)}</strong>}
+    </div>)}</div>
+  </section>;
+}
 function AnalyticsSection() {
   const { data: stats, isLoading, isError, refetch } = useQuery({ queryKey: ["portfolio-stats"], queryFn: () => portfolioRepository.getStats() });
-  if (isLoading) return <section className="analytics-grid" aria-busy="true"><Metric label="Win rate" value="..." trend="Loading" /><Metric label="Profit factor" value="..." trend="Loading" /><Metric label="Max drawdown" value="..." trend="Loading" /><Metric label="Avg. win / loss" value="..." trend="Loading" /></section>;
-  if (isError || !stats) return <section className="analytics-empty" role="status"><strong>Performance stats unavailable</strong><p>The stats request did not answer. Try again.</p><button className="secondary-button" type="button" onClick={() => refetch()}>Retry</button></section>;
-  if (stats.closedTrades === 0) return <section className="analytics-empty" role="status"><strong>No closed trades yet</strong><p>Close a position to see win rate, profit factor, and max drawdown here.</p></section>;
-  return <section className="analytics-grid"><Metric label="Win rate" value={`${stats.winRate.toFixed(1)}%`} trend={`${stats.closedTrades} closed`} /><Metric label="Profit factor" value={stats.profitFactor.toFixed(2)} trend={stats.profitFactor >= 1 ? "Above 1" : "Below 1"} /><Metric label="Max drawdown" value={`${stats.maxDrawdown.toFixed(1)}%`} trend="Peak to trough" /><Metric label="Avg. win / loss" value={`$${stats.avgWin.toFixed(0)} / $${stats.avgLoss.toFixed(0)}`} trend={stats.avgLoss > 0 ? `${(stats.avgWin / stats.avgLoss).toFixed(2)}x` : "No losses yet"} /></section>;
+  const { hideBalances } = usePreferences();
+  if (isLoading) return <section className="analytics-empty" role="status">Loading performance…</section>;
+  if (isError || !stats) return <section className="analytics-empty" role="status"><strong>Performance unavailable</strong><button className="secondary-button" type="button" onClick={() => refetch()}>Retry</button></section>;
+  if (stats.closedTrades === 0) return <section className="analytics-empty" role="status"><strong>No closed trades yet</strong><p>Close a position to see its impact on performance.</p></section>;
+  return <section className="analytics-grid">
+    <Metric label="Win rate" value={`${stats.winRate.toFixed(1)}%`} trend={`${stats.closedTrades} closed`} />
+    <Metric label="Profit factor" value={stats.profitFactor?.toFixed(2) ?? "N/A"} trend={stats.profitFactor == null ? "No losses yet" : "Gains / losses"} />
+    <Metric label="Max drawdown" value={`${stats.maxDrawdown.toFixed(1)}%`} trend="Peak to trough" />
+    <Metric label="Avg. win / loss" value={hideBalances ? "••••••" : `${formatMoney(stats.avgWin)} / ${formatMoney(stats.avgLoss)}`} trend={stats.avgLoss > 0 ? `${(stats.avgWin / stats.avgLoss).toFixed(2)}x` : "No losses yet"} />
+  </section>;
 }
 function Metric({ label, value, trend }: { label: string; value: string; trend: string }) { return <div className="metric-cell"><span>{label}</span><strong>{value}</strong><em>{trend}</em></div>; }
 
-function CopyScreen({ onOpenTrader, onToast }: { onOpenTrader: (trader: Trader) => void; onToast: (message: string) => void }) { const [sort, setSort] = useState<"roi" | "winRate" | "followers">("roi"); const { data: leaderboard = traders, isLoading: boardLoading, refetch: refetchBoard } = useQuery({ queryKey: ["leaderboard", sort], queryFn: () => copyTradingRepository.getLeaderboard(sort) }); const followed = usePulseStore((state) => state.followedTraderIds); return <MobileScroll className="app-screen"><main className="screen-content"><ScreenHeader title="Pulse Copy" subtitle="Follow with context" action={<button className="icon-button" aria-label="Copy trading information" onClick={() => onToast("Copy uses proportional sizing with a max-loss guard")} type="button"><LightningBoltIcon /></button>} /><section className="copy-intro"><div><p className="eyebrow">THE SIGNAL, NOT THE NOISE</p><h2>Learn from traders<br />with a track record.</h2></div><span className="copy-score"><strong>87</strong><small>top score</small></span></section><div className="copy-filters">{(["roi", "winRate", "followers"] as const).map((item) => <button className={sort === item ? "active" : ""} key={item} onClick={() => setSort(item)} type="button">{item === "roi" ? "ROI" : item === "winRate" ? "Win rate" : "Followers"}</button>)}</div><section className="leaderboard"><div className="section-heading"><div><h2>Top traders</h2><span className="count-label">{boardLoading ? "Loading…" : "Verified performance"}</span></div><button className="icon-button small" aria-label="Refresh leaderboard" onClick={() => refetchBoard()} type="button"><ReloadIcon /></button></div>{leaderboard.map((trader, index) => <button className="trader-row" key={trader.id} onClick={() => onOpenTrader(trader)} type="button"><span className="rank">{String(index + 1).padStart(2, "0")}</span><span className="trader-avatar">{trader.name.slice(0, 1)}</span><span className="trader-main"><strong>{trader.name} {trader.verified ? <CheckIcon /> : null}</strong><span>{trader.style}</span></span><span className="trader-stat"><strong className="positive">+{trader.roi.toFixed(1)}%</strong><span>{trader.followers.toLocaleString("en-US")} followers</span></span><ChevronRightIcon className="row-chevron" />{followed.includes(trader.id) ? <span className="following-badge">Following</span> : null}</button>)}</section><div className="copy-disclaimer"><LockClosedIcon /><p>Past performance is not a guarantee of future returns. Set a max loss before following.</p></div></main></MobileScroll>; }
+function CopyScreen({ onOpenTrader }: { onOpenTrader: (trader: Trader) => void; onToast: (message: string) => void }) {
+  const [sort, setSort] = useState<"roi" | "winRate" | "followers">("roi");
+  const { data: leaderboard = [], isLoading, isError, refetch } = useQuery({ queryKey: ["leaderboard", sort], queryFn: () => copyTradingRepository.getLeaderboard(sort) });
+  const { data: copies = [] } = useQuery({ queryKey: ["subscriptions"], queryFn: copyTradingRepository.subscriptions });
+  return <MobileScroll className="app-screen"><main className="screen-content">
+    <ScreenHeader title="Pulse Copy" subtitle="Simulated trader profiles" action={<button className="icon-button" aria-label="Refresh leaderboard" onClick={() => refetch()} type="button"><ReloadIcon /></button>} />
+    <section className="copy-intro"><div><p className="eyebrow">Demo leaderboard</p><h2>Compare trading styles</h2></div>
+      {leaderboard.length > 0 && <span className="copy-score"><strong>{Math.max(...leaderboard.map(trader => trader.pulseScore))}</strong><small>top score</small></span>}
+    </section>
+    <div className="copy-filters">{(["roi", "winRate", "followers"] as const).map(item =>
+      <button className={sort === item ? "active" : ""} aria-pressed={sort === item} key={item} onClick={() => setSort(item)} type="button">{item === "roi" ? "ROI" : item === "winRate" ? "Win rate" : "Followers"}</button>)}</div>
+    {isError ? <button type="button" className="secondary-button" onClick={() => refetch()}>Retry leaderboard</button>
+      : !leaderboard.length && <p role="status">{isLoading ? "Loading profiles…" : "No traders to compare. Refresh the leaderboard to check again."}</p>}
+    <section className="leaderboard">{leaderboard.map((trader, index) =>
+      <button className="trader-row" key={trader.id} onClick={() => onOpenTrader(trader)} type="button">
+        <span className="rank">{String(index + 1).padStart(2, "0")}</span><span className="trader-avatar">{trader.name.slice(0, 1)}</span>
+        <span className="trader-main"><strong>{trader.name}</strong><span>{trader.style}</span></span>
+        <span className="trader-stat"><strong className={trader.roi >= 0 ? "positive" : "negative"}>{formatSignedPercent(trader.roi)}</strong><span>{trader.followers.toLocaleString("en-US")} followers</span></span>
+        <ChevronRightIcon className="row-chevron" />{copies.some(copy => copy.traderId === trader.id) && <span className="following-badge">Following</span>}
+      </button>)}</section>
+    <div className="copy-disclaimer"><LockClosedIcon /><p>The demo records your follow settings. It does not copy trades into your account.</p></div>
+  </main></MobileScroll>;
+}
 
-function CopyDetailsSheet({ open, trader, onOpenChange, onToast }: { open: boolean; trader: Trader | null; onOpenChange: (open: boolean) => void; onToast: (message: string) => void }) { const keyboard = useKeyboard(); const followTrader = usePulseStore((state) => state.followTrader); const [settings, setSettings] = useState<CopySettings>({ mode: "PROPORTIONAL", fixedAmount: 100, maxLoss: 200, maxPositionSize: 0.5 }); const [status, setStatus] = useState<"editing" | "saving" | "done">("editing"); const [serverError, setServerError] = useState<string | null>(null); const error = trader ? validateCopySettings(settings) : undefined; useEffect(() => { if (open) { setStatus("editing"); setServerError(null); setSettings({ mode: "PROPORTIONAL", fixedAmount: 100, maxLoss: 200, maxPositionSize: 0.5 }); } }, [open]); if (!trader) return null; const close = () => { keyboard.hide(); onOpenChange(false); }; const follow = async () => { if (error) return; setStatus("saving"); setServerError(null); try { await copyTradingRepository.followTrader(trader.id, settings); followTrader(trader.id); setStatus("done"); onToast(`Now following ${trader.name}`); } catch (err) { setStatus("editing"); setServerError(err instanceof Error ? err.message : "Could not follow trader"); } }; return <BottomSheet open={open} onOpenChange={onOpenChange} title={status === "done" ? "You're following" : trader.name} description={status === "done" ? "Your copy settings are active." : trader.style} snap={0.82}>{status === "done" ? <div className="follow-success"><div className="success-mark"><CheckIcon /></div><h3>Copy settings saved</h3><p>New trades from {trader.name} will be copied within your limits.</p><button className="primary-button" onClick={close} type="button">Done <CheckIcon /></button></div> : <div className="copy-sheet"><div className="trader-detail-head"><span className="trader-avatar large">{trader.name.slice(0, 1)}</span><div><strong>{trader.name} {trader.verified ? <CheckIcon /> : null}</strong><span>{trader.monthsTracked} months tracked · {trader.pulseScore} Pulse Score</span></div></div><div className="trader-metrics"><Metric label="6M ROI" value={`+${trader.roi.toFixed(1)}%`} trend="Return" /><Metric label="Win rate" value={`${trader.winRate.toFixed(1)}%`} trend="Consistency" /><Metric label="Drawdown" value={`−${trader.drawdown.toFixed(1)}%`} trend="Risk" /></div><div className="copy-settings"><div className="settings-label"><div><strong>Copy mode</strong><span>How much of each trade to follow</span></div></div><div className="order-type-toggle"><button className={settings.mode === "PROPORTIONAL" ? "active" : ""} onClick={() => setSettings((current) => ({ ...current, mode: "PROPORTIONAL" }))} type="button">Proportional</button><button className={settings.mode === "FIXED" ? "active" : ""} onClick={() => setSettings((current) => ({ ...current, mode: "FIXED" }))} type="button">Fixed amount</button></div><div className="settings-inputs"><label htmlFor="max-loss">Max loss <span>USD</span><KeyboardInput id="max-loss" type="number" value={settings.maxLoss} onChange={(event) => setSettings((current) => ({ ...current, maxLoss: Number(event.target.value) }))} /></label><label htmlFor="max-size">Max position <span>lots</span><KeyboardInput id="max-size" type="number" step="0.01" value={settings.maxPositionSize} onChange={(event) => setSettings((current) => ({ ...current, maxPositionSize: Number(event.target.value) }))} /></label></div>{error ? <div className="form-error">{error}</div> : serverError ? <div className="form-error">{serverError}</div> : null}</div><button className="primary-button" disabled={Boolean(error) || status === "saving"} onClick={follow} type="button">{status === "saving" ? "Saving settings..." : `Follow ${trader.name}`} <ChevronRightIcon /></button><p className="protected-note"><LockClosedIcon /> You can stop following at any time</p></div>}</BottomSheet>; }
+function CopyDetailsSheet({ open, trader, onOpenChange, onToast }: { open: boolean; trader: Trader | null; onOpenChange: (open: boolean) => void; onToast: (message: string) => void }) {
+  const keyboard = useKeyboard();
+  const defaults: CopySettings = { mode: "PROPORTIONAL", fixedAmount: 100, maxLoss: 200, maxPositionSize: 0.5 };
+  const [settings, setSettings] = useState(defaults);
+  const [saving, setSaving] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const { data: copies, isError, refetch } = useQuery({ queryKey: ["subscriptions"], queryFn: copyTradingRepository.subscriptions, enabled: open });
+  useEffect(() => { if (open) { setSettings(defaults); setFailed(false); } }, [open]);
+  if (!trader) return null;
+  const active = copies?.find(copy => copy.traderId === trader.id);
+  const error = active ? undefined : validateCopySettings(settings);
+  const save = async () => {
+    if (error || saving) return;
+    keyboard.hide();
+    setFailed(false);
+    setSaving(true);
+    try {
+      if (active) await copyTradingRepository.unfollow(active.id);
+      else await copyTradingRepository.followTrader(trader.id, settings);
+      await refetch();
+      void queryClient.invalidateQueries({ queryKey: ["leaderboard"] });
+      onOpenChange(false);
+      onToast(active ? `Stopped following ${trader.name}` : `Following ${trader.name} in this demo`);
+    } catch { setFailed(true); }
+    finally { setSaving(false); }
+  };
+  return <BottomSheet open={open} onOpenChange={onOpenChange} title={trader.name} description={`Simulated profile · ${trader.style}`} snap={0.82}>
+    <div className="copy-sheet">
+      <div className="trader-metrics">
+        <Metric label="ROI" value={formatSignedPercent(trader.roi)} trend="Return" />
+        <Metric label="Win rate" value={`${trader.winRate.toFixed(1)}%`} trend="Winning trades" />
+        <Metric label="Drawdown" value={`${trader.drawdown.toFixed(1)}%`} trend="Peak to trough" />
+      </div>
+      {isError ? <button type="button" className="secondary-button" onClick={() => refetch()}>Retry follow settings</button>
+        : !copies ? <p role="status">Loading settings…</p>
+        : <>
+          {active ? <div className="copy-settings"><strong>Following in demo</strong>
+            <p className="utility-note">{active.mode === "FIXED" ? formatMoney(active.fixedAmount) + " per trade" : "Proportional sizing"} · Max loss {formatMoney(active.maxLoss)} · Max size {active.maxPositionSize} lots</p>
+          </div> : <div className="copy-settings">
+            <div className="settings-label"><strong>Copy mode</strong></div>
+            <div className="order-type-toggle">{(["PROPORTIONAL", "FIXED"] as const).map(mode =>
+              <button key={mode} type="button" aria-pressed={settings.mode === mode} className={settings.mode === mode ? "active" : ""} onClick={() => setSettings({ ...settings, mode })}>{mode === "FIXED" ? "Fixed amount" : "Proportional"}</button>)}
+            </div>
+            <div className="settings-inputs">
+              {settings.mode === "FIXED" && <label htmlFor="fixed-amount">Amount <span>USD</span><KeyboardInput id="fixed-amount" type="number" min={25} value={settings.fixedAmount} onChange={event => setSettings({ ...settings, fixedAmount: Number(event.target.value) })} /></label>}
+              <label htmlFor="max-loss">Max loss <span>USD</span><KeyboardInput id="max-loss" type="number" value={settings.maxLoss} onChange={event => setSettings({ ...settings, maxLoss: Number(event.target.value) })} /></label>
+              <label htmlFor="max-size">Max position <span>lots</span><KeyboardInput id="max-size" type="number" step="0.01" value={settings.maxPositionSize} onChange={event => setSettings({ ...settings, maxPositionSize: Number(event.target.value) })} /></label>
+            </div>
+          </div>}
+          {(error || failed) && <div role="alert" className="form-error">{error ?? "Could not save this change. Try again."}</div>}
+          <button className="primary-button" disabled={Boolean(error) || saving} onClick={save} type="button">{saving ? "Saving…" : active ? "Stop following" : `Follow ${trader.name}`}</button>
+          <p className="protected-note">No orders are placed by this simulation.</p>
+        </>}
+    </div>
+  </BottomSheet>;
+}
 
-function AcademyScreen() { const { data: liveCourses = courses } = useQuery({ queryKey: ["academy-courses"], queryFn: () => academyRepository.getCourses() }); const [completing, setCompleting] = useState<string | null>(null); const [localProgress, setLocalProgress] = useState<Record<string, number>>({}); const completeNext = async (courseId: string, completed: number, lessons: number) => { if (completing || completed >= lessons) return; setCompleting(courseId); try { await academyRepository.completeLesson(courseId, completed); setLocalProgress((prev) => ({ ...prev, [courseId]: (prev[courseId] ?? completed) + 1 })); } catch { /* offline: keep demo progress */ setLocalProgress((prev) => ({ ...prev, [courseId]: (prev[courseId] ?? completed) + 1 })); } finally { setCompleting(null); } }; return <MobileScroll className="app-screen"><main className="screen-content"><ScreenHeader title="Pulse Academy" subtitle="Build your edge" action={<button className="icon-button" aria-label="Academy library" onClick={() => queryClient.invalidateQueries({ queryKey: ["academy-courses"] })} type="button"><ReaderIcon /></button>} /><section className="academy-hero"><div><p className="eyebrow">YOUR PROGRESS</p><h2>One lesson closer<br />to a calmer trade.</h2></div><div className="progress-ring"><strong>42%</strong><span>complete</span></div></section><section className="course-list"><div className="section-heading"><div><h2>Continue learning</h2><span className="count-label">{liveCourses.length} courses</span></div></div>{liveCourses.map((course, index) => { const done = localProgress[course.id] ?? course.completed; return <button className="course-row" key={course.id} type="button" disabled={completing === course.id} aria-busy={completing === course.id} onClick={() => completeNext(course.id, done, course.lessons)}><span className="course-icon">{index % 3 === 0 ? <DashboardIcon /> : index % 3 === 1 ? <LockClosedIcon /> : <PieChartIcon />}</span><span><strong>{course.title}</strong><span>{course.level} · {course.duration}{completing === course.id ? " · Saving…" : ""}</span><div className="course-progress"><span style={{ width: `${(done / course.lessons) * 100}%` }} /></div></span><span className="course-count">{done}/{course.lessons}<ChevronRightIcon /></span></button>; })}</section><section className="academy-note"><RocketIcon /><div><strong>Demo to live, at your pace</strong><p>Complete Risk Management before opening a live account.</p></div></section></main></MobileScroll>; }
+function AcademyScreen() {
+  const { data: courses = [], isLoading, isError, refetch } = useQuery({ queryKey: ["academy-courses"], queryFn: () => academyRepository.getCourses() });
+  const [completing, setCompleting] = useState<string | null>(null);
+  const [failed, setFailed] = useState(false);
+  const done = courses.reduce((sum, course) => sum + course.completed, 0);
+  const total = courses.reduce((sum, course) => sum + course.lessons, 0);
+  const percent = total ? Math.round(100 * done / total) : 0;
+  const completeNext = async (course: typeof courses[number]) => {
+    if (completing || course.completed >= course.lessons) return;
+    setCompleting(course.id);
+    setFailed(false);
+    try {
+      await academyRepository.completeLesson(course.id, course.completed);
+      await refetch();
+    } catch { setFailed(true); }
+    finally { setCompleting(null); }
+  };
+  return <MobileScroll className="app-screen"><main className="screen-content">
+    <ScreenHeader title="Pulse Academy" subtitle="Demo lesson tracker" action={<button className="icon-button" aria-label="Refresh courses" onClick={() => refetch()} type="button"><ReloadIcon /></button>} />
+    {isLoading ? <p role="status">Loading courses…</p>
+      : isError ? <button type="button" className="secondary-button" onClick={() => refetch()}>Courses unavailable. Retry</button>
+      : !total ? <p role="status">No lessons yet. Refresh courses to check again.</p>
+      : <>
+        <section className="academy-hero"><div><p className="eyebrow">Your progress</p><h2>{done} of {total} lessons</h2></div>
+          <div className="progress-ring" style={{ background: `conic-gradient(var(--pulse-sky) ${percent}%, var(--pulse-line) 0)` }}>
+            <strong>{percent}%</strong><span>complete</span>
+          </div>
+        </section>
+        <p className="utility-note">{done === total ? "All lessons complete." : "Choose a course to mark its next lesson complete."}</p>
+        {failed && <p role="alert" className="form-error">Could not save progress. Select the course to retry.</p>}
+        <section className="course-list">{courses.map(course => {
+          const complete = course.completed >= course.lessons;
+          const saving = completing === course.id;
+          return <button className="course-row" key={course.id} type="button" disabled={complete || Boolean(completing)} aria-busy={saving} onClick={() => completeNext(course)}>
+            <span className="course-icon">{complete ? <CheckIcon /> : <ReaderIcon />}</span>
+            <span><strong>{course.title}</strong><span>{course.level} · {course.duration}{saving ? " · Saving…" : ""}</span>
+              <span className="course-progress"><span style={{ width: `${complete ? 100 : course.completed * 100 / course.lessons}%` }} /></span>
+            </span><span className="course-count">{course.completed}/{course.lessons}{!complete && <ChevronRightIcon />}</span>
+          </button>;
+        })}</section>
+        {portfolioDemo && <p className="utility-note">A page reload resets demo progress.</p>}
+      </>}
+  </main></MobileScroll>;
+}
 function ProfileScreen({ onOpenUtilitySheet }: { onOpenUtilitySheet: (kind: UtilitySheetKind) => void }) {
   return <MobileScroll className="app-screen"><main className="screen-content">
     <ScreenHeader title="Profile" subtitle="Your PULSE account" action={<button className="icon-button" aria-label="Preferences" onClick={() => onOpenUtilitySheet("preferences")} type="button"><GearIcon /></button>} />
-    <section className="profile-head"><span className="profile-avatar">R</span><div><h2>Raka Pratama</h2><p>raka@pulse.id</p><span className="verified-label"><CheckIcon /> Demo verified</span></div></section>
+    <section className="profile-head"><span className="profile-avatar">R</span><div><h2>Raka Pratama</h2><p>Demo profile · Raka</p></div></section>
     <section className="profile-account"><div className="account-account-label"><span>Trading account</span><strong>PULSE-004821</strong></div><div className="profile-account-grid"><div><span>Type</span><strong>Standard</strong></div><div><span>Leverage</span><strong>1:100</strong></div><div><span>Currency</span><strong>USD</strong></div></div></section>
     <section className="profile-menu">
       <ProfileMenuItem icon={<PersonIcon />} label="Personal information" onClick={() => onOpenUtilitySheet("personal")} />
